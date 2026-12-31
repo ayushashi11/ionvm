@@ -36,6 +36,11 @@ zip = "0.6"
 thiserror = "2.0"
 anyhow = "1.0"
 inkwell = { version = "0.10.0", features = ["llvm22-1"] }
+cranelift-jit = "0.139.1"
+cranelift-module = "0.139.1"
+cranelift-frontend = "0.139.1"
+cranelift-codegen = "0.139.1"
+cranelift-native = "0.139.1"
 
 [build-dependencies]
 vm-ffi = { path = "../vm-ffi" }

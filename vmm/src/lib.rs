@@ -6,6 +6,7 @@ pub mod bytecode;
 pub mod error;
 pub mod jit;
 pub mod lang;
+pub mod native;
 pub mod vm;
 
 pub use builtin::*;

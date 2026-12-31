@@ -300,10 +300,11 @@ fn refuses_a_wrong_operand_type() {
 #[test]
 fn refuses_a_wrong_result_type() {
     refused_code(&[Ty::Int], vec![set(text("a"), 0)], "writes text to r0, which is int");
-    // Division can give nil, so its result isn't an int until it is checked.
+    // Adding an int to a bool can give nil, so the result isn't an int until it is checked.
+    let bool = OperandType::Constant(Value::Bool(true));
     refused_code(
         &[Ty::Int],
-        vec![set(int(1), 0), op(Opcode::Div, vec![R(0), R(0), R(0)])],
+        vec![set(int(1), 0), op(Opcode::Add, vec![R(0), bool, R(0)])],
         "writes any to r0",
     );
 }

@@ -8,6 +8,7 @@ use crate::bytecode::opcode::OPCODE_COUNT;
 use crate::bytecode::types::{LayoutKind, describe};
 use crate::lang::{FunctionType, Object, Protection, Value, format_value_with_spec};
 use crate::lang::types::{Function, NativeJitFn};
+use crate::native::{Outcome, division_by_zero};
 use crate::vm::Scheduler;
 use crate::vm::frame::Frame;
 use crate::vm::process::{Process, WaitReason, WaitState};
@@ -132,6 +133,57 @@ pub fn save_value_to_operand(proc: &mut Process, op: &OperandType, val: Value) {
         }
         _ => {}
     }
+}
+
+/// Give a process its turn: finish its native call first if it has one, then go on interpreting.
+pub fn run_turn(bytecode: &Bytecode, process: &mut Process, scheduler: &Scheduler) -> ExecutionResult {
+    let mut ctx = ExecutionContext { bytecode, process, scheduler };
+    let stopped = if ctx.process.native.is_some() { run_native(&mut ctx) } else { None };
+    let result = stopped.unwrap_or_else(|| fetch_and_dispatch(&mut ctx));
+    process.spare_stack = None;
+    result
+}
+
+/// Run the native call that the process is in. `None` if it finished and the caller goes on.
+fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
+    let (Some(call), Some(program)) = (&mut ctx.process.native, &ctx.scheduler.native) else {
+        return Some(ExecutionResult::Error("no native call to run".to_string()));
+    };
+    let value = match call.resume(program, &mut ctx.process.reductions, &mut ctx.process.spare_stack) {
+        Outcome::Yielded => return Some(ExecutionResult::Continue),
+        Outcome::Finished(value) => value,
+        Outcome::Failed(message) => {
+            ctx.process.native = None;
+            return Some(ExecutionResult::Error(message));
+        }
+    };
+    ctx.process.native = None;
+    let Some(frame) = ctx.process.frame_stack.last() else {
+        ctx.process.entrypoint_return = Some(value);
+        return Some(ExecutionResult::Terminate);
+    };
+    // The caller is still at its `call`, and the last operand says where the result goes.
+    let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
+    if let Some(dst) = inst.operands.last() {
+        save_value_to_operand(ctx.process, dst, value);
+    }
+    ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+    None
+}
+
+/// Begin a native call from an interpreted function. `None` if the function isn't native.
+#[inline]
+fn start_native(
+    ctx: &mut ExecutionContext<'_>,
+    function: usize,
+    args: &[Value],
+) -> Option<Option<ExecutionResult>> {
+    let program = ctx.scheduler.native.as_ref()?;
+    match program.start(function, args, ctx.process.id)? {
+        Ok(call) => ctx.process.native = Some(call),
+        Err(message) => return Some(Some(ExecutionResult::Error(message))),
+    }
+    Some(run_native(ctx))
 }
 
 #[inline(always)]
@@ -345,6 +397,18 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
 
     if let OperandType::Function(ref name) = inst.operands[0] {
         if let Some(&target_idx) = ctx.scheduler.function_indices.get(name) {
+            if ctx.scheduler.native.as_ref().is_some_and(|native| native.is_native(target_idx)) {
+                let args: Vec<Value> = inst.operands[2..inst.operands.len() - 1]
+                    .iter()
+                    .map(|operand| resolve_operand(ctx.bytecode, ctx.process, operand))
+                    .collect();
+                if let Some(Some(result)) = start_native(ctx, target_idx, &args) {
+                    return result;
+                }
+                drop(args);
+                drop(caller_bound_function);
+                become fetch_and_dispatch(ctx);
+            }
             let target_func = &ctx.bytecode.functions[target_idx];
             if let Some(native_fn) = target_func.jit_compiled_fn {
                 let arg_count = match inst.operands[1] {
@@ -453,6 +517,11 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                                 return ExecutionResult::Error(message);
                             }
                         }
+                    }
+                    match start_native(ctx, target_idx, &args) {
+                        Some(Some(result)) => return result,
+                        Some(None) => become fetch_and_dispatch(ctx),
+                        None => {}
                     }
                     if let Some(native_fn) = target_func.jit_compiled_fn {
                         let mut out_res = Value::Nil;
@@ -731,6 +800,10 @@ fn op_mul<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
 }
 
 
+fn zero_division(ctx: &ExecutionContext<'_>, function: usize) -> ExecutionResult {
+    ExecutionResult::Error(division_by_zero(&ctx.bytecode.functions[function].name))
+}
+
 fn op_div<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     let (fn_idx, pc) = {
         let frame = ctx.process.frame_stack.last().unwrap();
@@ -741,11 +814,10 @@ fn op_div<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     let r = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
     let res = match (&l, &r) {
         (Value::Int(a), Value::Int(b)) => {
-            if *b != 0 {
-                Value::Int(a / b)
-            } else {
-                Value::Nil
+            if *b == 0 {
+                return zero_division(ctx, fn_idx);
             }
+            Value::Int(a.wrapping_div(*b))
         }
         (Value::Float(a), Value::Float(b)) => Value::Float(a / b),
         (Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 / b),
@@ -768,11 +840,10 @@ fn op_rem<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     let r = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
     let res = match (&l, &r) {
         (Value::Int(a), Value::Int(b)) => {
-            if *b != 0 {
-                Value::Int(a % b)
-            } else {
-                Value::Nil
+            if *b == 0 {
+                return zero_division(ctx, fn_idx);
             }
+            Value::Int(a.wrapping_rem(*b))
         }
         _ => builtin::arithmetic::rem(&l, &r).unwrap_or(Value::Nil),
     };
@@ -1712,7 +1783,11 @@ fn op_I_div_RCR<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Some(Value::Int(i)) => *i,
         _ => 0,
     };
-    set_reg_value_in_frame(frame, dst, Value::Int(if c != 0 { l / c } else { 0 }));
+    if c == 0 {
+        let function = frame.function_index;
+        return zero_division(ctx, function);
+    }
+    set_reg_value_in_frame(frame, dst, Value::Int(l.wrapping_div(c)));
     frame.pc += 1;
     become fetch_and_dispatch(ctx);
 }
@@ -1737,7 +1812,11 @@ fn op_I_div_CRR<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Some(Value::Int(i)) => *i,
         _ => 0,
     };
-    set_reg_value_in_frame(frame, dst, Value::Int(if v1 != 0 { c / v1 } else { 0 }));
+    if v1 == 0 {
+        let function = frame.function_index;
+        return zero_division(ctx, function);
+    }
+    set_reg_value_in_frame(frame, dst, Value::Int(c.wrapping_div(v1)));
     frame.pc += 1;
     become fetch_and_dispatch(ctx);
 }
@@ -1762,7 +1841,11 @@ fn op_I_rem_RCR<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Some(Value::Int(i)) => *i,
         _ => 0,
     };
-    set_reg_value_in_frame(frame, dst, Value::Int(if c != 0 { l % c } else { 0 }));
+    if c == 0 {
+        let function = frame.function_index;
+        return zero_division(ctx, function);
+    }
+    set_reg_value_in_frame(frame, dst, Value::Int(l.wrapping_rem(c)));
     frame.pc += 1;
     become fetch_and_dispatch(ctx);
 }
@@ -1787,7 +1870,11 @@ fn op_I_rem_CRR<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Some(Value::Int(i)) => *i,
         _ => 0,
     };
-    set_reg_value_in_frame(frame, dst, Value::Int(if v1 != 0 { c % v1 } else { 0 }));
+    if v1 == 0 {
+        let function = frame.function_index;
+        return zero_division(ctx, function);
+    }
+    set_reg_value_in_frame(frame, dst, Value::Int(c.wrapping_rem(v1)));
     frame.pc += 1;
     become fetch_and_dispatch(ctx);
 }
@@ -2225,7 +2312,7 @@ fn op_F_div_RRR<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Some(Value::Float(f)) => *f,
         _ => 1.0,
     };
-    set_reg_value_in_frame(frame, dst, Value::Float(if r != 0.0 { l / r } else { 0.0 }));
+    set_reg_value_in_frame(frame, dst, Value::Float(l / r));
     frame.pc += 1;
     become fetch_and_dispatch(ctx);
 }

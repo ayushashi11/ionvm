@@ -42,8 +42,8 @@ Every instruction consists of an `Opcode` and zero or more operands (`OperandTyp
 | 1 | `add` | `Add a, b, dst` | Generic addition / string concatenation. |
 | 2 | `sub` | `Sub a, b, dst` | Generic subtraction. |
 | 3 | `mul` | `Mul a, b, dst` | Generic multiplication. |
-| 4 | `div` | `Div a, b, dst` | Generic division. |
-| 5 | `rem` | `Rem a, b, dst` | Generic remainder / modulo. |
+| 4 | `div` | `Div a, b, dst` | Generic division. Dividing an int by zero ends the process. |
+| 5 | `rem` | `Rem a, b, dst` | Generic remainder / modulo. An int remainder by zero ends the process. |
 | 6 | `neg` | `Neg a, dst` | Generic numerical negation. |
 | 7 | `jump` | `Jump off` | Unconditional relative jump (`pc += off`). |
 | 8 | `jump_true` | `JumpTrue cond, off` | Jump if `cond` is truthy. |
@@ -269,6 +269,7 @@ A value that can't be proved to have a type isn't a reason to refuse a file: the
 
 ### 5.4 What is checked while the program runs
 These end the process with an error:
+- dividing an int by zero, with `/` or `%` (in files without types too)
 - a `cast` that finds another type
 - a call or spawn through a value, when the arguments or `this` don't fit the function
 - storing a value of another type in a struct field, through a value the checker knows nothing about

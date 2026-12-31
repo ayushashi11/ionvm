@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Condvar};
 use crate::bytecode::instruction::{Bytecode, OperandType};
 use crate::lang::types::Value;
+use crate::native::NativeProgram;
 use crate::vm::frame::Frame;
 use crate::vm::process::{Process, ProcessState, WaitReason, WaitState};
 pub use executor::ExecutionResult;
@@ -32,6 +33,27 @@ pub struct Scheduler {
     pub cond: Condvar,
     pub bytecode: Arc<Bytecode>,
     pub function_indices: Arc<HashMap<String, usize>>,
+    /// Machine code for the functions that have it. `None` runs everything in the interpreter.
+    pub native: Option<NativeProgram>,
+}
+
+/// A process that is about to call `function`.
+fn new_process(
+    pid: usize,
+    bytecode: &Bytecode,
+    native: Option<&NativeProgram>,
+    function: usize,
+    args: Vec<Value>,
+) -> Result<Process, String> {
+    let mut process = Process::new(pid, PROC_REDUCTIONS);
+    match native.and_then(|native| native.start(function, &args, pid)) {
+        Some(call) => process.native = Some(call?),
+        None => {
+            let registers = bytecode.functions[function].register_count;
+            process.frame_stack.push(Frame::new(function, registers, args, OperandType::Register(0)));
+        }
+    }
+    Ok(process)
 }
 
 impl Scheduler {
@@ -47,12 +69,8 @@ impl Scheduler {
 
         let mut state = self.state.lock().unwrap();
         let pid = state.next_pid;
+        let proc = new_process(pid, &self.bytecode, self.native.as_ref(), fn_idx, args)?;
         state.next_pid += 1;
-
-        let mut proc = Process::new(pid, PROC_REDUCTIONS);
-        let func = &self.bytecode.functions[fn_idx];
-        let frame = Frame::new(fn_idx, func.register_count, args, OperandType::Register(0));
-        proc.frame_stack.push(frame);
 
         state.active_processes += 1;
         state.ready_queue.push_back(proc);
@@ -150,27 +168,28 @@ pub fn worker_loop(sched: Arc<Scheduler>) {
         if let Some(pending) = state.running_mailboxes.remove(&process.id) {
             process.mailbox.extend(pending);
         }
-        drop(state);
 
-        process.reductions = PROC_REDUCTIONS;
-        let mut ctx = executor::ExecutionContext {
-            bytecode: &sched.bytecode,
-            process: &mut process,
-            scheduler: &sched,
+        let (mut state, result) = loop {
+            drop(state);
+            process.reductions = PROC_REDUCTIONS;
+            let result = executor::run_turn(&sched.bytecode, &mut process, &sched);
+
+            state = sched.state.lock().unwrap();
+            if let Some(pending) = state.running_mailboxes.remove(&process.id) {
+                process.mailbox.extend(pending);
+            }
+            // With nobody else in the queue, it is this process's turn again.
+            if result == ExecutionResult::Continue && state.ready_queue.is_empty() {
+                continue;
+            }
+            break (state, result);
         };
-
-        let result = executor::fetch_and_dispatch(&mut ctx);
-
-        let mut state = sched.state.lock().unwrap();
-        if let Some(pending) = state.running_mailboxes.remove(&process.id) {
-            process.mailbox.extend(pending);
-        }
 
         match result {
             ExecutionResult::Continue => {
+                // No need to wake another worker: this one takes the next process itself.
                 process.state = ProcessState::Running;
                 state.ready_queue.push_back(process);
-                sched.cond.notify_one();
             }
             ExecutionResult::Wait(wait_state) => {
                 if !process.mailbox.is_empty() {
@@ -250,7 +269,16 @@ impl IonVM {
         Self::new_with_options(bytecode, false, false)
     }
 
-    pub fn new_with_options(mut bytecode: Bytecode, enable_cuda: bool, enable_jit: bool) -> Result<Self, String> {
+    pub fn new_with_options(bytecode: Bytecode, enable_cuda: bool, enable_jit: bool) -> Result<Self, String> {
+        Self::load(bytecode, enable_cuda, enable_jit, false)
+    }
+
+    /// Run the functions that only use numbers and booleans as native code. The file must have types.
+    pub fn new_native(bytecode: Bytecode) -> Result<Self, String> {
+        Self::load(bytecode, false, false, true)
+    }
+
+    fn load(mut bytecode: Bytecode, enable_cuda: bool, enable_jit: bool, native: bool) -> Result<Self, String> {
         // Load external native dynamic libraries declared in bytecode metadata
         for decl in &bytecode.native_declarations {
             crate::builtin::native_lib::load_native_library(&decl.lib_name, &decl.namespace)
@@ -266,6 +294,9 @@ impl IonVM {
                 object.write().unwrap().locked = true;
             }
         }
+
+        // The compiler relies on what `verify` just proved, so it goes before the optimizer.
+        let native = if native { Some(NativeProgram::compile(&bytecode)?) } else { None };
 
         optimizer::optimize_bytecode(&mut bytecode);
 
@@ -305,16 +336,8 @@ impl IonVM {
 
         let mut ready_queue = VecDeque::new();
         let main_proc_id = 0;
-        let mut main_proc = Process::new(main_proc_id, PROC_REDUCTIONS);
-
-        let main_func = &bytecode.functions[main_fn_index];
-        let initial_frame = Frame::new(
-            main_fn_index,
-            main_func.register_count,
-            Vec::new(),
-            OperandType::Register(0),
-        );
-        main_proc.frame_stack.push(initial_frame);
+        let main_proc =
+            new_process(main_proc_id, &bytecode, native.as_ref(), main_fn_index, Vec::new())?;
         ready_queue.push_back(main_proc);
 
         let state = SchedulerState {
@@ -335,6 +358,7 @@ impl IonVM {
             cond: Condvar::new(),
             bytecode: Arc::new(bytecode),
             function_indices: Arc::new(function_indices),
+            native,
         });
 
         Ok(IonVM { scheduler, enable_cuda })
@@ -360,12 +384,7 @@ impl IonVM {
         drop(state);
 
         process.reductions = PROC_REDUCTIONS;
-        let mut ctx = executor::ExecutionContext {
-            bytecode: &self.scheduler.bytecode,
-            process: &mut process,
-            scheduler: &self.scheduler,
-        };
-        let result = executor::fetch_and_dispatch(&mut ctx);
+        let result = executor::run_turn(&self.scheduler.bytecode, &mut process, &self.scheduler);
 
         let mut state = self.scheduler.state.lock().unwrap();
         if let Some(pending) = state.running_mailboxes.remove(&process.id) {

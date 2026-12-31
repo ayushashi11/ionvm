@@ -147,12 +147,12 @@ pub fn constant_type(value: &Value) -> Result<Ty, String> {
 }
 
 /// The result of a general arithmetic instruction. `Any` where the VM may give nil.
-fn arithmetic_result(opcode: Opcode, left: &Ty, right: &Ty, right_is_nonzero: bool) -> Ty {
+fn arithmetic_result(opcode: Opcode, left: &Ty, right: &Ty) -> Ty {
     let numbers = |ty: &Ty| matches!(ty, Ty::Int | Ty::Float);
     match opcode {
         Opcode::Add if *left == Ty::Text && *right == Ty::Text => Ty::Text,
-        Opcode::Add | Opcode::Sub | Opcode::Mul if *left == Ty::Int && *right == Ty::Int => Ty::Int,
-        Opcode::Div | Opcode::Rem if *left == Ty::Int && *right == Ty::Int && right_is_nonzero => Ty::Int,
+        // Dividing an int by zero ends the process, so it has no result.
+        _ if *left == Ty::Int && *right == Ty::Int => Ty::Int,
         Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div
             if numbers(left) && numbers(right) && (*left == Ty::Float || *right == Ty::Float) =>
         {
@@ -401,8 +401,7 @@ impl Rule<'_> {
                 self.count(3)?;
                 let left = self.read(0, Ty::Any)?;
                 let right = self.read(1, Ty::Any)?;
-                let nonzero = matches!(&self.operands[1], OperandType::Constant(Value::Int(n)) if *n != 0);
-                self.write(2, arithmetic_result(opcode, &left, &right, nonzero))
+                self.write(2, arithmetic_result(opcode, &left, &right))
             }
             Opcode::Eq | Opcode::Neq | Opcode::Lt | Opcode::Le | Opcode::Gt | Opcode::Ge => {
                 self.count(3)?;

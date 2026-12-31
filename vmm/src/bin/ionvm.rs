@@ -9,7 +9,7 @@ use vmm::vm::IonVM;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: ionvm [--disasm|-d] [--llvm|-l] [--jit] [--nvidia|--cuda] [--nvidia-info|--cuda-info] <bytecode_file.bin>");
+        eprintln!("Usage: ionvm [--disasm|-d] [--llvm|-l] [--jit] [--native] [--native-info] [--nvidia|--cuda] [--nvidia-info|--cuda-info] <bytecode_file.bin>");
         process::exit(1);
     }
 
@@ -17,6 +17,8 @@ fn main() {
     let mut show_llvm = false;
     let mut enable_cuda = false;
     let mut enable_jit = false;
+    let mut native = false;
+    let mut show_native = false;
     let mut filename = "test_munchausen.bin".to_string();
 
     for arg in &args[1..] {
@@ -46,6 +48,11 @@ fn main() {
             return;
         } else if arg == "--jit" {
             enable_jit = true;
+        } else if arg == "--native" {
+            native = true;
+        } else if arg == "--native-info" {
+            native = true;
+            show_native = true;
         } else if arg == "--nvidia" || arg == "--cuda" {
             enable_cuda = true;
         } else if !arg.starts_with('-') {
@@ -92,13 +99,33 @@ fn main() {
         return;
     }
 
-    let mut vm = match IonVM::new_with_options(bytecode, enable_cuda, enable_jit) {
+    if native && (enable_jit || enable_cuda) {
+        eprintln!("--native can't be combined with --jit or --nvidia");
+        process::exit(1);
+    }
+
+    let loaded = if native {
+        IonVM::new_native(bytecode)
+    } else {
+        IonVM::new_with_options(bytecode, enable_cuda, enable_jit)
+    };
+    let mut vm = match loaded {
         Ok(vm) => vm,
         Err(e) => {
             eprintln!("VM init error: {}", e);
             process::exit(1);
         }
     };
+
+    if show_native {
+        if let Some(program) = &vm.scheduler.native {
+            println!("{} function(s) run as native code. The rest are interpreted:", program.native_count());
+            for (name, reason) in program.skipped() {
+                println!("  {}: {}", name, reason);
+            }
+        }
+        return;
+    }
 
     if let Err(e) = vm.run() {
         eprintln!("Execution error: {}", e);
