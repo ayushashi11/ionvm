@@ -67,6 +67,8 @@ pub(super) enum Help {
     Admits,
     /// `value`: it was called, with `extra` arguments, but that can't be.
     BadCall,
+    /// Call the function `extra`, which the interpreter runs. `Activation::resume` hands it to the VM.
+    Call,
 }
 
 /// The instructions of `Help::Binary`.
@@ -76,11 +78,12 @@ pub(super) const BINARY: [Opcode; 11] = [Add, Sub, Mul, Div, Rem, Lt, Le, Gt, Ge
 pub(super) const MISSING: u64 = 5;
 
 impl Help {
-    const ALL: [Help; 24] = {
+    const ALL: [Help; 25] = {
         use Help::*;
         [
             Collect, NewArray, Constant, Binary, Not, Equal, Text, Format, Builtin, Push, Pop, Get, Index,
             SetIndex, Length, Field, Find, SetField, NewRecord, Share, SharedAdd, SwapIf, Admits, BadCall,
+            Call,
         ]
     };
 }
@@ -128,9 +131,9 @@ impl Machine<'_> {
                 Help::Binary => {
                     let (left, right) = (self.light(first), self.light(self.arg_at(1)));
                     match arithmetic::general(BINARY[extra as usize], &left, &right) {
-                        Some(Value::String(text)) => self.text(&text)?,
-                        Some(value) => self.import(&value).unwrap_or(Ok(Any::NIL))?,
-                        None => return Err("division by zero".to_string()),
+                        Ok(Value::String(text)) => self.text(&text)?,
+                        Ok(value) => self.import(&value).unwrap_or(Ok(Any::NIL))?,
+                        Err(message) => return Err(message),
                     }
                 }
                 Help::Not => match first.tag {
@@ -263,6 +266,7 @@ impl Machine<'_> {
                     let runtime = self.runtime;
                     Any::bool(self.admits(first, &runtime.types[extra as usize]))
                 }
+                Help::Call => return Err("IonVM bug: a call to the interpreter wasn't handed over".to_string()),
                 Help::BadCall => {
                     if first.kind() != FUNCTION {
                         return Err("callee not callable".to_string());

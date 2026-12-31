@@ -1122,6 +1122,14 @@ impl<'a, 'b> Translator<'a, 'b> {
             let Some(types) = &facts.bytecode.functions[index].types else {
                 return self.builtin(name, args).map(Some);
             };
+            if !self.build.plans.contains_key(&index) {
+                // It stays interpreted: the VM runs it, and native code waits for the result.
+                let mut given = Vec::with_capacity(args.len());
+                for (arg, ty) in args.into_iter().zip(&types.params) {
+                    given.push(self.typed(arg, ty)?);
+                }
+                return Ok(Some(self.ask(Help::Call, index as u32, &given, &types.ret)));
+            }
             let mut given = self.hidden(index, Val::Nil)?;
             for (arg, ty) in args.into_iter().zip(&types.params) {
                 given.push(self.typed(arg, ty)?);

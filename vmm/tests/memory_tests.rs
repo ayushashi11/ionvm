@@ -306,7 +306,18 @@ fn arithmetic_on_arrays_of_numbers_goes_item_by_item() {
         shown(vec![main_fn(&[Ty::Any, Ty::Any, Ty::Any, Ty::Bool], code, 0)])
     };
     let shown = |value: Value| Ok(show(&value));
-    assert_eq!(run(Opcode::Add, ints(&[1, 2, 3]), ints(&[10, 20])), shown(ints(&[11, 22])));
+    let error = |message: &str| Err(format!("Process 0 error: in 'main': {message}"));
+    assert_eq!(run(Opcode::Add, ints(&[1, 2, 3]), ints(&[10, 20])), error("the arrays have different lengths, 3 and 2"));
+    assert_eq!(run(Opcode::Add, ints(&[1, 2]), ints(&[10, 20])), shown(ints(&[11, 22])));
+    assert_eq!(run(Opcode::Div, ints(&[1, 2]), ints(&[1, 0])), error("division by zero"));
+    assert_eq!(run(Opcode::Rem, ints(&[1, 2]), Value::Int(0)), error("division by zero"));
+    assert_eq!(run(Opcode::Sub, Value::Int(10), ints(&[1, 2])), shown(ints(&[9, 8])));
+    assert_eq!(run(Opcode::Mul, floats(&[1.0, 2.0]), Value::Float(0.5)), shown(floats(&[0.5, 1.0])));
+    assert_eq!(run(Opcode::Div, Value::Float(1.0), floats(&[2.0, 0.0])), shown(floats(&[0.5, f64::INFINITY])));
+    assert_eq!(run(Opcode::Add, ints(&[1, 2]), Value::Float(0.5)), shown(floats(&[1.5, 2.5])));
+    assert_eq!(run(Opcode::Mul, ints(&[1, 2]), floats(&[0.5, 2.0])), shown(floats(&[0.5, 4.0])));
+    assert_eq!(run(Opcode::Rem, floats(&[5.0]), Value::Int(2)), shown(floats(&[1.0])));
+    assert_eq!(run(Opcode::Add, ints(&[]), floats(&[])), shown(floats(&[])));
     assert_eq!(run(Opcode::Mul, ints(&[1, 2]), Value::Int(3)), shown(ints(&[3, 6])));
     assert_eq!(run(Opcode::Div, ints(&[i64::MIN, 9]), Value::Int(-1)), shown(ints(&[i64::MIN, -9])));
     assert_eq!(run(Opcode::Div, floats(&[1.0, 2.0]), floats(&[2.0, 2.0])), shown(floats(&[0.5, 1.0])));

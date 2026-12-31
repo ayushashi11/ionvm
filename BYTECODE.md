@@ -72,6 +72,8 @@ Every instruction consists of an `Opcode` and zero or more operands (`OperandTyp
 | 31 | `swap` | `Swap r1, r2` | Swaps contents of two registers. |
 | 32 | `nop` | `Nop` | No-operation. |
 
+`add`, `sub`, `mul`, `div` and `rem` also work item by item on arrays of ints or floats. A single number on either side goes with every item, and floats win over ints as they do for single numbers. Two arrays of different lengths, or an int item divided by zero, end the process. The vector instructions (`v_add_i` and the rest) follow the same rules.
+
 ### 3.2 Specialized Integer & Float Arithmetic (`33..48`)
 | Opcode | Mnemonic | Format | Description |
 |---|---|---|---|

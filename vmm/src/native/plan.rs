@@ -49,8 +49,13 @@ pub(super) struct Plan<'a> {
     pub read: HashSet<usize>,
     /// Registers that hold a method, only to call it.
     pub methods: HashMap<usize, Method>,
-    /// Functions that this one needs in native form.
+    /// Functions that this one calls or uses.
     pub needs: HashSet<usize>,
+    /// The ones of `needs` that must be native: methods, and functions used as values. Native code
+    /// can call the others through the VM if they stay interpreted (see `through_vm`).
+    pub strict: HashSet<usize>,
+    /// Functions that stay interpreted, which this one calls through the VM.
+    pub vm_calls: HashSet<usize>,
     /// Functions that this one uses as values.
     pub values: HashSet<usize>,
     pub uses_this: bool,
@@ -163,6 +168,8 @@ impl<'a> Facts<'a> {
             read: steps.iter().flat_map(|step| &step.uses).map(|read| read.register).collect(),
             methods: HashMap::new(),
             needs: HashSet::new(),
+            strict: HashSet::new(),
+            vm_calls: HashSet::new(),
             values: HashSet::new(),
             uses_this: false,
             steps,
@@ -172,6 +179,7 @@ impl<'a> Facts<'a> {
             self.check(&mut plan, inst)?;
         }
         plan.needs.extend(&plan.values);
+        plan.strict.extend(&plan.values);
         Ok(plan)
     }
 
@@ -334,6 +342,7 @@ impl<'a> Facts<'a> {
                 OperandType::Register(register) => match plan.methods.get(register) {
                     Some(Method::Function(index) | Method::Static(index)) => {
                         plan.needs.insert(*index);
+                        plan.strict.insert(*index);
                     }
                     Some(Method::Builtin(name)) => builtin(name, ops.len() - 2)?,
                     None => {}
@@ -344,6 +353,21 @@ impl<'a> Facts<'a> {
         }
         Ok(())
     }
+}
+
+/// Can native code call this function through the VM when it stays interpreted?
+///
+/// Only if every value that goes in or comes out is one that needs no copy to stay the same value:
+/// a number, a bool, nil, a text, or a shared array. A copy of anything that can change would hide
+/// the changes from one side, so a caller that passes such values stays interpreted too.
+pub(super) fn through_vm(function: &Function) -> bool {
+    let crosses = |ty: &Ty| {
+        matches!(ty, Ty::Nil | Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::SharedInts | Ty::SharedFloats)
+    };
+    function.fn_type == FunctionType::Regular
+        && function.types.as_ref().is_some_and(|types| {
+            types.params.len() <= ARGS && types.params.iter().all(crosses) && crosses(&types.ret)
+        })
 }
 
 /// Can native code call this built-in function with this many arguments?

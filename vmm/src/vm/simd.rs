@@ -419,7 +419,10 @@ pub fn simd_vgather_i(table: &[i64], indices: &[i64]) -> Vec<i64> {
 
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") && !table.is_empty() {
+        // The gather reads wherever the indices point, so it may only run when every one of them is
+        // inside the table. The loop below gives 0 for the others.
+        let inside = indices.iter().all(|idx| *idx >= 0 && (*idx as usize) < table.len());
+        if is_x86_feature_detected!("avx2") && inside {
             unsafe {
                 while i + 4 <= len {
                     let v_idx = _mm256_loadu_si256(indices.as_ptr().add(i) as *const __m256i);
@@ -1351,4 +1354,15 @@ pub fn simd_v4select_f(
         };
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_gather_never_reads_outside_its_table() {
+        let table = [1, 2, 3];
+        let indices = [0, 2, -1, 1 << 40, 3, 1, 0, 2];
+        assert_eq!(super::simd_vgather_i(&table, &indices), [1, 3, 0, 0, 0, 2, 1, 3]);
+        assert_eq!(super::simd_vgather_i(&[], &indices), [0; 8]);
+    }
 }

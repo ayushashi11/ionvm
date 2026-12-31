@@ -12,7 +12,7 @@ use crate::lang::types::{Function, NativeJitFn};
 use crate::native::{Outcome, division_by_zero};
 use crate::vm::Scheduler;
 use crate::vm::frame::Frame;
-use crate::vm::process::{Process, WaitReason, WaitState};
+use crate::vm::process::{Parked, Process, WaitReason, WaitState};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum ExecutionResult {
@@ -163,6 +163,16 @@ fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
         Outcome::Failed(message) => {
             ctx.process.native = None;
             return Some(ExecutionResult::Error(message));
+        }
+        Outcome::Calls { function, args } => {
+            // The interpreter runs the function in a frame of its own, and `op_ret` gives the result
+            // back to the native call.
+            let call = ctx.process.native.take().unwrap();
+            let depth = ctx.process.frame_stack.len();
+            ctx.process.parked.push(Parked { call, depth, function });
+            let registers = ctx.bytecode.functions[function].register_count;
+            ctx.process.frame_stack.push(Frame::new(function, registers, args, OperandType::Register(0)));
+            return None;
         }
     };
     ctx.process.native = None;
@@ -732,6 +742,20 @@ fn op_ret<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     };
 
     let popped = ctx.process.frame_stack.pop().unwrap();
+    let depth = ctx.process.frame_stack.len();
+    if ctx.process.parked.last().is_some_and(|parked| parked.depth == depth) {
+        // A native call called this function.
+        let Parked { mut call, function, .. } = ctx.process.parked.pop().unwrap();
+        let program = ctx.scheduler.native.as_ref().expect("native code runs without its program");
+        if let Err(message) = call.give(program, ctx.bytecode, function, &ret_val) {
+            return ExecutionResult::Error(message);
+        }
+        ctx.process.native = Some(call);
+        match run_native(ctx) {
+            Some(result) => return result,
+            None => become fetch_and_dispatch(ctx),
+        }
+    }
     if ctx.process.frame_stack.is_empty() {
         ctx.process.entrypoint_return = Some(ret_val);
         return ExecutionResult::Terminate;
@@ -761,7 +785,11 @@ fn op_add<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         (Value::Float(a), Value::Float(b)) => Value::Float(a + b),
         (Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 + b),
         (Value::Float(a), Value::Int(b)) => Value::Float(a + *b as f64),
-        _ => builtin::arithmetic::add(&l, &r).unwrap_or(Value::Nil),
+        _ => match builtin::arithmetic::items(Opcode::Add, &l, &r) {
+            Some(Ok(value)) => value,
+            Some(Err(message)) => return in_function(ctx, fn_idx, message),
+            None => builtin::arithmetic::add(&l, &r).unwrap_or(Value::Nil),
+        },
     };
     save_value_to_operand(ctx.process, &inst.operands[2], res);
     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
@@ -782,7 +810,11 @@ fn op_sub<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         (Value::Float(a), Value::Float(b)) => Value::Float(a - b),
         (Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 - b),
         (Value::Float(a), Value::Int(b)) => Value::Float(a - *b as f64),
-        _ => builtin::arithmetic::sub(&l, &r).unwrap_or(Value::Nil),
+        _ => match builtin::arithmetic::items(Opcode::Sub, &l, &r) {
+            Some(Ok(value)) => value,
+            Some(Err(message)) => return in_function(ctx, fn_idx, message),
+            None => builtin::arithmetic::sub(&l, &r).unwrap_or(Value::Nil),
+        },
     };
     save_value_to_operand(ctx.process, &inst.operands[2], res);
     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
@@ -803,13 +835,22 @@ fn op_mul<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         (Value::Float(a), Value::Float(b)) => Value::Float(a * b),
         (Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 * b),
         (Value::Float(a), Value::Int(b)) => Value::Float(a * *b as f64),
-        _ => builtin::arithmetic::mul(&l, &r).unwrap_or(Value::Nil),
+        _ => match builtin::arithmetic::items(Opcode::Mul, &l, &r) {
+            Some(Ok(value)) => value,
+            Some(Err(message)) => return in_function(ctx, fn_idx, message),
+            None => builtin::arithmetic::mul(&l, &r).unwrap_or(Value::Nil),
+        },
     };
     save_value_to_operand(ctx.process, &inst.operands[2], res);
     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
     become fetch_and_dispatch(ctx);
 }
 
+
+/// End the process with an error in this function.
+fn in_function(ctx: &ExecutionContext<'_>, function: usize, message: String) -> ExecutionResult {
+    ExecutionResult::Error(format!("in '{}': {}", ctx.bytecode.functions[function].name, message))
+}
 
 fn zero_division(ctx: &ExecutionContext<'_>, function: usize) -> ExecutionResult {
     ExecutionResult::Error(division_by_zero(&ctx.bytecode.functions[function].name))
@@ -833,7 +874,11 @@ fn op_div<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         (Value::Float(a), Value::Float(b)) => Value::Float(a / b),
         (Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 / b),
         (Value::Float(a), Value::Int(b)) => Value::Float(a / *b as f64),
-        _ => builtin::arithmetic::div(&l, &r).unwrap_or(Value::Nil),
+        _ => match builtin::arithmetic::items(Opcode::Div, &l, &r) {
+            Some(Ok(value)) => value,
+            Some(Err(message)) => return in_function(ctx, fn_idx, message),
+            None => builtin::arithmetic::div(&l, &r).unwrap_or(Value::Nil),
+        },
     };
     save_value_to_operand(ctx.process, &inst.operands[2], res);
     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
@@ -856,7 +901,11 @@ fn op_rem<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
             }
             Value::Int(a.wrapping_rem(*b))
         }
-        _ => builtin::arithmetic::rem(&l, &r).unwrap_or(Value::Nil),
+        _ => match builtin::arithmetic::items(Opcode::Rem, &l, &r) {
+            Some(Ok(value)) => value,
+            Some(Err(message)) => return in_function(ctx, fn_idx, message),
+            None => builtin::arithmetic::rem(&l, &r).unwrap_or(Value::Nil),
+        },
     };
     save_value_to_operand(ctx.process, &inst.operands[2], res);
     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
@@ -4370,6 +4419,18 @@ fn op_V_add_F<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Add, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Float(a), Value::V4Float(b)) => {
             Value::V4Float(crate::vm::simd::simd_v4add_f(a, b))
@@ -4397,6 +4458,18 @@ fn op_V_sub_F<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Sub, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Float(a), Value::V4Float(b)) => {
             Value::V4Float(crate::vm::simd::simd_v4sub_f(a, b))
@@ -4424,6 +4497,18 @@ fn op_V_mul_F<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Mul, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Float(a), Value::V4Float(b)) => {
             Value::V4Float(crate::vm::simd::simd_v4mul_f(a, b))
@@ -4476,6 +4561,18 @@ fn op_V_div_F<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Div, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Float(a), Value::V4Float(b)) => {
             Value::V4Float(crate::vm::simd::simd_v4div_f(a, b))
@@ -4503,6 +4600,18 @@ fn op_V_add_I<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Add, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Int(a), Value::V4Int(b)) => {
             Value::V4Int(crate::vm::simd::simd_v4add_i(a, b))
@@ -4530,6 +4639,18 @@ fn op_V_sub_I<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Sub, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Int(a), Value::V4Int(b)) => {
             Value::V4Int(crate::vm::simd::simd_v4sub_i(a, b))
@@ -4557,6 +4678,18 @@ fn op_V_mul_I<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Mul, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Int(a), Value::V4Int(b)) => {
             Value::V4Int(crate::vm::simd::simd_v4mul_i(a, b))
@@ -4584,6 +4717,18 @@ fn op_V_div_I<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Div, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Int(a), Value::V4Int(b)) => {
             Value::V4Int(crate::vm::simd::simd_v4div_i(a, b))
@@ -4611,6 +4756,18 @@ fn op_V_rem_I<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let v2 = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v1, v2, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Rem, &v1, &v2) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let res = match (v1, v2) {
         (Value::V4Int(a), Value::V4Int(b)) => {
             Value::V4Int(crate::vm::simd::simd_v4rem_i(a, b))
@@ -4679,6 +4836,18 @@ fn op_V_add_IC<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let c = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v, c, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Add, &v, &c_val) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let c_int = match c_val {
         Value::Int(i) => i,
         _ => 0,
@@ -4707,6 +4876,18 @@ fn op_V_sub_IC<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let c = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v, c, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Sub, &v, &c_val) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let c_int = match c_val {
         Value::Int(i) => i,
         _ => 0,
@@ -4735,6 +4916,18 @@ fn op_V_mul_IC<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let c = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v, c, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Mul, &v, &c_val) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let c_int = match c_val {
         Value::Int(i) => i,
         _ => 0,
@@ -4763,6 +4956,18 @@ fn op_V_div_IC<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let c = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v, c, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Div, &v, &c_val) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let c_int = match c_val {
         Value::Int(i) => i,
         _ => 0,
@@ -4791,6 +4996,18 @@ fn op_V_rem_IC<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         let c = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[1]);
         (v, c, inst.operands[2].clone())
     };
+    if let Some(result) = builtin::arithmetic::items(Opcode::Rem, &v, &c_val) {
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                let function = ctx.process.frame_stack.last().unwrap().function_index;
+                return in_function(ctx, function, message);
+            }
+        };
+        save_value_to_operand(ctx.process, &dst_op, value);
+        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+        become fetch_and_dispatch(ctx);
+    }
     let c_int = match c_val {
         Value::Int(i) => i,
         _ => 0,

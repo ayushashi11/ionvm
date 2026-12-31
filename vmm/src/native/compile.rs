@@ -15,7 +15,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{ArenaMemoryProvider, JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
-use super::plan::{Facts, Plan, Unsupported};
+use super::plan::{Facts, Plan, Unsupported, through_vm};
 use super::shape::*;
 use super::stack::MAX_FRAME;
 use super::translate::{Emitter, Translator};
@@ -72,7 +72,8 @@ pub(super) fn compile(bytecode: &Bytecode, checking: bool) -> Result<NativeProgr
     }
 }
 
-/// A function can't be native if it needs one that isn't.
+/// A function can't be native if it needs one that isn't, unless it can call that one through the
+/// VM.
 fn skip_users(
     bytecode: &Bytecode,
     plans: &mut BTreeMap<usize, Plan>,
@@ -81,11 +82,15 @@ fn skip_users(
     loop {
         let before = skipped.len();
         plans.retain(|user, plan| {
-            let Some(missing) = plan.needs.iter().find(|index| skipped.contains_key(index)) else {
-                return true;
-            };
-            skipped.insert(*user, format!("calls '{}'", bytecode.functions[*missing].name));
-            false
+            for index in plan.needs.iter().filter(|index| skipped.contains_key(index)) {
+                let function = &bytecode.functions[*index];
+                if plan.strict.contains(index) || !through_vm(function) {
+                    skipped.insert(*user, format!("calls '{}'", function.name));
+                    return false;
+                }
+                plan.vm_calls.insert(*index);
+            }
+            true
         });
         if skipped.len() == before {
             return;

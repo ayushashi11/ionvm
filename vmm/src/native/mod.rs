@@ -295,6 +295,9 @@ pub(crate) enum Outcome {
     Yielded,
     Finished(Value),
     Failed(String),
+    /// Native code calls a function that stays interpreted. The VM runs it and hands the result to
+    /// `Activation::give` before it resumes this call.
+    Calls { function: usize, args: Vec<Value> },
 }
 
 /// One running call of a native function.
@@ -328,6 +331,32 @@ impl Drop for Activation {
 impl Activation {
     fn machine<'a>(&'a mut self, program: &'a NativeProgram, bytecode: &'a Bytecode) -> Machine<'a> {
         Machine { context: self.context, heap: &mut self.heap, runtime: &program.runtime, bytecode, copied: 0 }
+    }
+
+    /// Hand over the result of the interpreted function that this call is waiting for, which
+    /// `Outcome::Calls` named.
+    pub(crate) fn give(
+        &mut self,
+        program: &NativeProgram,
+        bytecode: &Bytecode,
+        function: usize,
+        value: &Value,
+    ) -> Result<(), String> {
+        let callee = &bytecode.functions[function];
+        let ty = callee.types.as_ref().map_or(&Ty::Any, |types| &types.ret);
+        let mut machine = self.machine(program, bytecode);
+        let answer = match Any::plain(value) {
+            Some(answer) => answer,
+            None => match machine.import(value) {
+                Some(answer) => answer?,
+                None => return Err(format!("'{}' returned a value native code can't hold", callee.name)),
+            },
+        };
+        if !machine.admits(answer, ty) {
+            return Err(format!("'{}' must return {}, got {}", callee.name, ty, machine.describe(answer)));
+        }
+        machine.set(0, answer);
+        Ok(())
     }
 
     /// Run until the call ends or `reductions` is used up.
@@ -378,6 +407,18 @@ impl Activation {
             let (error, help, extra, function) =
                 unsafe { ((*context).error, (*context).help, (*context).extra, (*context).function) };
             let mut machine = self.machine(program, bytecode);
+            if status == Status::Help as u32 && help == help::Help::Call as u32 {
+                // Only numbers, bools, nil, texts and shared arrays go across (`plan::through_vm`), so
+                // these copies are the same values.
+                let count = unsafe { (*context).count } as usize;
+                let args = (0..count).map(|i| {
+                    let value = machine.arg(i);
+                    machine.export(value)
+                });
+                let args = args.collect();
+                unsafe { (*context).count = 0 };
+                return Outcome::Calls { function: extra as usize, args };
+            }
             if status == Status::Failed as u32 {
                 let (value, length) = (machine.arg(0), machine.arg(1));
                 let numbers = (value.payload as i64, length.payload as usize);
