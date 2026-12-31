@@ -9,13 +9,14 @@ use vmm::vm::IonVM;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: ionvm [--disasm|-d] [--llvm|-l] [--nvidia|--cuda] [--nvidia-info|--cuda-info] <bytecode_file.bin>");
+        eprintln!("Usage: ionvm [--disasm|-d] [--llvm|-l] [--jit] [--nvidia|--cuda] [--nvidia-info|--cuda-info] <bytecode_file.bin>");
         process::exit(1);
     }
 
     let mut is_disasm = false;
     let mut show_llvm = false;
     let mut enable_cuda = false;
+    let mut enable_jit = false;
     let mut filename = "test_munchausen.bin".to_string();
 
     for arg in &args[1..] {
@@ -43,6 +44,8 @@ fn main() {
                 println!("  Driver: Not Available (libcuda.so.1 not found)");
             }
             return;
+        } else if arg == "--jit" {
+            enable_jit = true;
         } else if arg == "--nvidia" || arg == "--cuda" {
             enable_cuda = true;
         } else if !arg.starts_with('-') {
@@ -89,7 +92,7 @@ fn main() {
         return;
     }
 
-    let mut vm = match IonVM::new_with_options(bytecode, enable_cuda) {
+    let mut vm = match IonVM::new_with_options(bytecode, enable_cuda, enable_jit) {
         Ok(vm) => vm,
         Err(e) => {
             eprintln!("VM init error: {}", e);

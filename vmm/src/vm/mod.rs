@@ -244,10 +244,10 @@ pub struct IonVM {
 
 impl IonVM {
     pub fn new(bytecode: Bytecode) -> Result<Self, String> {
-        Self::new_with_options(bytecode, false)
+        Self::new_with_options(bytecode, false, false)
     }
 
-    pub fn new_with_options(mut bytecode: Bytecode, enable_cuda: bool) -> Result<Self, String> {
+    pub fn new_with_options(mut bytecode: Bytecode, enable_cuda: bool, enable_jit: bool) -> Result<Self, String> {
         // Load external native dynamic libraries declared in bytecode metadata
         for decl in &bytecode.native_declarations {
             crate::builtin::native_lib::load_native_library(&decl.lib_name, &decl.namespace)
@@ -260,7 +260,7 @@ impl IonVM {
         optimizer::optimize_bytecode(&mut bytecode);
 
         for (i, func) in bytecode.functions.iter_mut().enumerate() {
-            if func.name != "main" {
+            if enable_jit && func.name != "main" {
                 if let Some(native_fn) = crate::jit::translator::compile_function(func) {
                     func.jit_compiled_fn = Some(native_fn);
                 }
