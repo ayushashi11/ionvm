@@ -18,6 +18,7 @@ The IonVM runtime is designed around a multi-worker concurrent actor model:
     - `mailbox`: Thread-safe FIFO message queue (`Arc<RwLock<VecDeque<Value>>>`).
     - `frame_stack`: Call frames (`Frame`) tracking `function_index`, `pc`, and local registers.
     - `status`: Lifecycle state (`Runnable`, `WaitingForMessage`, `Suspended`, `Exited`).
+  - Values are copied when they are sent or given to a spawned process (`vmm/src/lang/copy.rs`). Only shared arrays of numbers (`vmm/src/lang/shared.rs`) can be changed by several processes.
   - Inter-process communication is non-blocking via `Opcode::Send` and suspended-until-arrival via `Opcode::Receive`.
 
 ---
@@ -78,13 +79,17 @@ The IonVM runtime is designed around a multi-worker concurrent actor model:
 - **Type-Preserving Return Handling:**
   `Opcode::Ret` dynamically inspects the register's discriminant tag (`tag 0 = Int`, `tag 1 = Float`, `tag 2 = Bool`, `tag 6 = Nil`) and copies both tag and 64-bit payload directly into the caller's `out_res` buffer, allowing math stubs to return arbitrary numeric values or sentinel codes (`-1`).
 
-### 2.3 Native Code for Numbers (`vmm/src/native/`)
-`ionvm --native` compiles functions that only use numbers, booleans and nil, and only call each other, with Cranelift when a program loads. Everything else stays in the interpreter. The file must have types. `ionvm --native-info` lists the functions that stay behind, with the reason. This is the first part of the engine that is meant to replace the JIT above, and it can't be combined with `--jit`.
+### 2.3 Native Code (`vmm/src/native/`)
+`ionvm --native` compiles functions with Cranelift when a program loads: numbers, text, arrays, structs, enums, records, closures, `match` and calls. The file must have types. Native code runs `spawn`, `send` and `receive` itself: a message is copied out of the process's heap, and a process that waits for one gives up its worker until it comes. A function stays in the interpreter if it looks up a method on a value of unknown type, uses a type as a value, sets a method on one object, or calls a function that stays behind and takes or returns something other than numbers, bools, nil, text or shared arrays. Native code calls the other functions that stay behind through the VM: the call waits while the interpreter runs the function, which may itself send, receive or call native code, and then goes on with the result. `ionvm --native-info` lists those functions, with the reason. This engine is meant to replace the JIT above, and it can't be combined with `--jit`.
 
 - **Stacks:** a native call runs on its own 8 MB stack of address space, taken when the call first runs. Only the pages it touches use memory. Every function checks the limit before it does anything else, so recursion that is too deep ends its process and nothing more. There is no guard page: Linux limits the number of mappings, and 100,000 processes would go over it. The compiler refuses a function whose frame is over 16 KB, which is what makes the check sufficient.
-- **Turns:** each call and each jump back costs one reduction. After 2,000, the code switches back to the worker's stack and the scheduler takes over. The process can go on later on another worker.
-- **Boundary:** only integers, floats, booleans and nil cross between the interpreter and native code. No Rust code runs on a native stack.
-- **Same answers:** `tests/native_tests.rs` runs random programs on both engines and compares results and errors. `RUNS=10000 SEED=1` picks how many and which.
+- **Turns:** each call and each jump back costs one reduction, and so does copying in the collector. After 2,000, the code switches back to the worker's stack and the scheduler takes over. The process can go on later on another worker.
+- **Heap (`heap.rs`):** each native call from the interpreter has its own heap. Only its own code uses it, so there are no locks and no reference counts. New objects go at the end of the used part, which takes a few instructions. When the space is full, the collector copies what is still reachable into a new one. The first space is 4 KB, and a space can be 32 GB at most.
+- **Roots:** Cranelift writes down where each live reference is on the stack at every call. The collector walks the frames, updates those places, and updates the arguments of the current request.
+- **Requests (`help.rs`):** work that is too big for inline code (joining text, comparing arrays, growing an array, collecting) is done by Rust code. Native code puts the arguments in a fixed place and switches to the worker's stack, so no Rust code runs on a native stack. A panic there ends the process, not the VM.
+- **Boundary (`values.rs`):** the two engines never hold the same changeable object. Nil, numbers, text and shared arrays cross as they are. A call from the interpreter with any other argument runs in the interpreter. Results of any type are copied out. The arguments of a spawned process are already copies, so its first function can always be native.
+- **Checking mode:** `ionvm --native-check` collects at every allocation, so every object moves every time. It fills old spaces with a pattern and keeps them for a while, checks the header of an object before it reads a field, and turns on Cranelift's own checks. A missed root or a wrong field shows up at once. It is slow and only meant for tests.
+- **Same answers:** `tests/native_tests.rs` and `tests/memory_tests.rs` run random programs on both engines, and compare results and errors. The second also uses the checking mode. `RUNS=10000 SEED=1` picks how many and which.
 
 ### 2.4 Decoupled Mathematical Stub Pattern (Actor-JIT Bridge)
 Worker functions often coordinate actor concurrency (`Send`, `Receive`, `Spawn`) alongside heavy numerical computation. Because actor primitives involve VM runtime side-effects, the function as a whole is ineligible for LLVM JIT compilation.

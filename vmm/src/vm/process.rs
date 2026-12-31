@@ -36,6 +36,14 @@ pub enum ProcessState {
     Terminated,
 }
 
+/// A native call that waits for the interpreted function `function`.
+#[derive(Debug)]
+pub(crate) struct Parked {
+    pub call: Activation,
+    pub depth: usize,
+    pub function: usize,
+}
+
 #[derive(Debug)]
 pub struct Process {
     pub id: usize,
@@ -43,6 +51,9 @@ pub struct Process {
     pub frame_stack: Vec<Frame>,
     /// A native call in progress. It sits above every frame in `frame_stack`.
     pub native: Option<Activation>,
+    /// Native calls that wait for an interpreted function they called, innermost last. Each one
+    /// goes on when the frame stack is back to its `depth`.
+    pub(crate) parked: Vec<Parked>,
     /// The stack of the last native call, kept until the turn ends in case there is another call.
     pub(crate) spare_stack: Option<Stack>,
     pub state: ProcessState,
@@ -57,6 +68,7 @@ impl Process {
             mailbox: VecDeque::new(),
             frame_stack: Vec::new(),
             native: None,
+            parked: Vec::new(),
             spare_stack: None,
             state: ProcessState::Running,
             reductions,

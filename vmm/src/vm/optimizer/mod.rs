@@ -53,7 +53,12 @@ pub(super) fn vectorize_loops_with_types(
                 if let Some(OperandType::Offset(off)) = inst.operands.first() {
                     if *off < 0 {
                         if let Some(head) = target_from_offset(pc, *off, func.instructions.len()) {
-                            if head < pc {
+                            // The vector instructions don't report a bad index, and typed code must.
+                            let indexes_typed = func.types.is_some()
+                                && func.instructions[head..=pc].iter().any(|inst| {
+                                    is_array_read_opcode(inst.opcode) || is_array_write_opcode(inst.opcode)
+                                });
+                            if head < pc && !indexes_typed {
                                 let candidate = build_predicated_simd_prefix(
                                     func, head, pc, &analysis, argument_types, safe_readonly_array_args,
                                 ).or_else(|| build_int_simd_prefix(func, head, pc, &analysis));

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use vmm::bytecode::instruction::{Bytecode, Instruction, OperandType};
 use vmm::bytecode::opcode::Opcode;
-use vmm::bytecode::types::{FnTypes, Ty};
-use vmm::lang::types::{Function, FunctionType, Value};
+use vmm::bytecode::types::{FnTypes, Layout, LayoutKind, Ty};
+use vmm::lang::types::{Function, FunctionType, Object, Value};
 use vmm::vm::IonVM;
 
 fn r(register: usize) -> OperandType {
@@ -52,13 +52,44 @@ fn function(name: &str, params: &[Ty], ret: Ty, registers: &[Ty], code: Vec<Inst
     function
 }
 
+/// A new register of type `any` for a function, with its index.
+fn new_register(function: &mut Function) -> usize {
+    let types = Arc::make_mut(function.types.as_mut().unwrap());
+    types.registers.push(Ty::Any);
+    function.register_count += 1;
+    types.registers.len() - 1
+}
+
+/// Make a function stay in the interpreter, by using a type as a value at its start.
+fn interpreted(mut function: Function) -> Function {
+    let register = new_register(&mut function);
+    let code = [
+        op(Opcode::LoadConst, vec![OperandType::Property("Nothing".to_string()), r(register)]),
+        op(Opcode::LoadConst, vec![r(register), r(register)]),
+    ];
+    function.instructions.splice(0..0, code);
+    function
+}
+
+/// Send a message to the process itself and take it back, at the start of a function.
+fn with_message(mut function: Function, message: i64) -> Function {
+    let register = new_register(&mut function);
+    let code = [
+        op(Opcode::Send, vec![OperandType::SelfProc, int(message)]),
+        op(Opcode::Receive, vec![r(register)]),
+    ];
+    function.instructions.splice(0..0, code);
+    function
+}
+
 fn program(functions: Vec<Function>) -> Bytecode {
     Bytecode {
         functions,
         entry_point: "main".to_string(),
         native_declarations: vec![],
-        object_inits: vec![],
-        layouts: Some(vec![]),
+        // A type, so that `interpreted` can use it as a value.
+        object_inits: vec![("Nothing".to_string(), Arc::new(std::sync::RwLock::new(Object::new(None))))],
+        layouts: Some(vec![Arc::new(Layout { id: 0, name: "Nothing".to_string(), kind: LayoutKind::Struct(vec![]) })]),
     }
 }
 
@@ -72,7 +103,9 @@ fn both(functions: Vec<Function>) -> Result<Value, String> {
     let interpreted = finish(IonVM::new(program(functions.clone())).unwrap());
     let vm = IonVM::new_native(program(functions.clone())).unwrap();
     let native_program = vm.scheduler.native.as_ref().unwrap();
-    assert_eq!(native_program.skipped(), [], "every function here should be native");
+    let skipped = native_program.skipped();
+    let why = "uses a type as a value";
+    assert!(skipped.iter().all(|(_, reason)| reason == why), "every other function should be native: {skipped:?}");
     let native = finish(vm);
     let same = match (&interpreted, &native) {
         (Ok(Value::Float(a)), Ok(Value::Float(b))) => a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan(),
@@ -274,10 +307,128 @@ fn an_interpreted_function_can_call_a_native_one() {
         op(Opcode::BuildString, vec![r(0), r(1), r(1)]),
         op(Opcode::Ret, vec![r(1)]),
     ];
-    let main = function("main", &[], Ty::Text, &[Ty::Int, Ty::Text], code);
+    let main = interpreted(function("main", &[], Ty::Text, &[Ty::Int, Ty::Text], code));
     let vm = IonVM::new_native(program(vec![count(), main])).unwrap();
     assert_eq!(vm.scheduler.native.as_ref().unwrap().native_count(), 1);
     assert_eq!(finish(vm), Ok(Value::String("10000text".to_string())));
+}
+
+#[test]
+fn a_native_function_can_call_an_interpreted_one() {
+    // `inbox` stays in the interpreter, sends and receives there, and calls native code itself.
+    let code = vec![
+        op(Opcode::Send, vec![OperandType::SelfProc, OperandType::Argument(0)]),
+        op(Opcode::Receive, vec![r(0)]),
+        op(Opcode::BuildString, vec![r(0), OperandType::Argument(1), r(1)]),
+        call("count", vec![OperandType::Argument(0)], 2),
+        op(Opcode::BuildString, vec![r(1), r(2), r(3)]),
+        op(Opcode::Ret, vec![r(3)]),
+    ];
+    let inbox = function("inbox", &[Ty::Int, Ty::Text], Ty::Text, &[Ty::Any, Ty::Text, Ty::Int, Ty::Text], code);
+    let inbox = interpreted(inbox);
+    let code = vec![
+        op(Opcode::LoadConst, vec![c(Value::String("a".to_string())), r(0)]),
+        call("inbox", vec![int(3), r(0)], 0),
+        call("inbox", vec![int(40), r(0)], 0),
+        op(Opcode::Ret, vec![r(0)]),
+    ];
+    let main = function("main", &[], Ty::Text, &[Ty::Text], code);
+    let functions = vec![count(), inbox, main];
+    let interpreted = finish(IonVM::new(program(functions.clone())).unwrap());
+    assert_eq!(interpreted, Ok(Value::String("403a340".to_string())));
+    let vm = IonVM::new_native(program(functions.clone())).unwrap();
+    let native = vm.scheduler.native.as_ref().unwrap();
+    assert_eq!(native.skipped(), [("inbox".to_string(), "uses a type as a value".to_string())]);
+    assert_eq!(native.native_count(), 2);
+    assert_eq!(finish(vm), interpreted);
+
+    // Many calls, so that native code yields and collects in between.
+    let code = vec![
+        op(Opcode::LoadConst, vec![c(Value::String("a".to_string())), r(0)]),
+        op(Opcode::LoadConst, vec![int(0), r(1)]),
+        op(Opcode::Ge, vec![r(1), int(500), r(2)]),
+        op(Opcode::JumpTrue, vec![r(2), off(4)]),
+        call("inbox", vec![r(1), r(0)], 0),
+        op(Opcode::IAddRCR, vec![r(1), int(1), r(1)]),
+        op(Opcode::Jump, vec![off(-4)]),
+        op(Opcode::Ret, vec![r(0)]),
+    ];
+    let main = function("main", &[], Ty::Text, &[Ty::Text, Ty::Int, Ty::Bool], code);
+    let functions = vec![functions[0].clone(), functions[1].clone(), main];
+    let interpreted = finish(IonVM::new(program(functions.clone())).unwrap());
+    assert!(matches!(&interpreted, Ok(Value::String(text)) if text.len() > 2000));
+    for engine in [IonVM::new_native, IonVM::new_native_checked] {
+        let vm = engine(program(functions.clone())).unwrap();
+        assert_eq!(vm.scheduler.native.as_ref().unwrap().native_count(), 2);
+        assert_eq!(finish(vm), interpreted);
+    }
+}
+
+#[test]
+fn native_code_spawns_sends_and_receives() {
+    // Each worker counts to its number and sends the result to `main`, which adds them up.
+    let code = vec![
+        call("count", vec![OperandType::Argument(1)], 0),
+        op(Opcode::Send, vec![OperandType::Argument(0), r(0)]),
+        op(Opcode::Ret, vec![r(0)]),
+    ];
+    let worker = function("worker", &[Ty::Int, Ty::Int], Ty::Int, &[Ty::Int], code);
+    let mut code = vec![op(Opcode::LoadConst, vec![int(0), r(0)])];
+    for n in [100, 2_000, 30_000, 400_000] {
+        code.push(op(Opcode::Spawn, vec![named("worker"), off(2), OperandType::SelfProc, int(n), r(1)]));
+    }
+    for _ in 0..4 {
+        code.push(op(Opcode::Receive, vec![r(2)]));
+        code.push(op(Opcode::Add, vec![r(0), r(2), r(0)]));
+    }
+    code.push(op(Opcode::Ret, vec![r(0)]));
+    let main = function("main", &[], Ty::Any, &[Ty::Any, Ty::Int, Ty::Any], code);
+    let functions = vec![count(), worker, main];
+    let interpreted = finish(IonVM::new(program(functions.clone())).unwrap());
+    assert_eq!(interpreted, Ok(Value::Int(432_100)));
+    for engine in [IonVM::new_native, IonVM::new_native_checked] {
+        let vm = engine(program(functions.clone())).unwrap();
+        assert_eq!(vm.scheduler.native.as_ref().unwrap().skipped(), []);
+        assert_eq!(finish(vm), interpreted);
+    }
+}
+
+#[test]
+fn a_message_from_native_code_is_a_copy() {
+    // `main` sends an array to itself, changes it, and the message still has the old item.
+    let array = c(Value::IntArray(Arc::new(std::sync::RwLock::new(vec![1, 2]))));
+    let code = vec![
+        op(Opcode::LoadConst, vec![array, r(0)]),
+        op(Opcode::Send, vec![OperandType::SelfProc, r(0)]),
+        op(Opcode::IArraySet, vec![r(0), int(0), int(9)]),
+        op(Opcode::Receive, vec![r(1)]),
+        op(Opcode::Ret, vec![r(1)]),
+    ];
+    let main = function("main", &[], Ty::Any, &[Ty::IntArray, Ty::Any], code);
+    let functions = vec![main];
+    let interpreted = finish(IonVM::new(program(functions.clone())).unwrap());
+    let ints = |items: Vec<i64>| Value::IntArray(Arc::new(std::sync::RwLock::new(items)));
+    assert_eq!(interpreted, Ok(ints(vec![1, 2])));
+    let vm = IonVM::new_native(program(functions)).unwrap();
+    assert_eq!(vm.scheduler.native.as_ref().unwrap().native_count(), 1);
+    assert_eq!(finish(vm), interpreted);
+}
+
+#[test]
+fn a_native_caller_stays_interpreted_if_a_copy_could_hide_a_change() {
+    // `keep` could hold on to the array, so `main` can't give it a copy.
+    let code = vec![op(Opcode::Send, vec![OperandType::SelfProc, int(1)]), op(Opcode::Ret, vec![int(0)])];
+    let keep = interpreted(function("keep", &[Ty::IntArray], Ty::Int, &[], code));
+    let code = vec![
+        op(Opcode::LoadConst, vec![c(Value::IntArray(Arc::new(std::sync::RwLock::new(vec![1])))), r(0)]),
+        call("keep", vec![r(0)], 1),
+        op(Opcode::Ret, vec![r(1)]),
+    ];
+    let main = function("main", &[], Ty::Int, &[Ty::IntArray, Ty::Int], code);
+    let vm = IonVM::new_native(program(vec![keep, main])).unwrap();
+    let skipped = vm.scheduler.native.as_ref().unwrap().skipped().to_vec();
+    assert!(skipped.contains(&("main".to_string(), "calls 'keep'".to_string())), "{skipped:?}");
+    assert_eq!(finish(vm), Ok(Value::Int(0)));
 }
 
 #[test]
@@ -367,7 +518,7 @@ impl Writer<'_> {
                 let (left, right) = (self.random.scalar(), self.random.scalar());
                 let result = match (&left, &right, opcode) {
                     (Ty::Int, Ty::Int, _) => Ty::Int,
-                    (Ty::Float, Ty::Float, Rem) => return,
+                    (Ty::Float, Ty::Float, Rem) => Ty::Any,
                     (Ty::Float | Ty::Int, Ty::Float | Ty::Int, _) if opcode != Rem => Ty::Float,
                     _ => Ty::Any,
                 };
@@ -529,9 +680,21 @@ fn random_programs_agree_on_both_engines() {
         let mut functions = Vec::new();
         for i in 0..random.below(3) {
             let params = (0..random.below(9)).map(|_| random.scalar()).collect();
-            functions.push(random_function(&mut random, &format!("f{i}"), params, &functions));
+            let mut function = random_function(&mut random, &format!("f{i}"), params, &functions);
+            if random.below(3) == 0 {
+                // It stays in the interpreter, and native callers call it through the VM.
+                function = interpreted(function);
+            }
+            if random.below(3) == 0 {
+                function = with_message(function, i as i64);
+            }
+            functions.push(function);
         }
-        functions.push(random_function(&mut random, "main", vec![], &functions));
+        let mut main = random_function(&mut random, "main", vec![], &functions);
+        if random.below(4) == 0 {
+            main = with_message(main, 7);
+        }
+        functions.push(main);
         let outcome = std::panic::catch_unwind(|| both(functions));
         match outcome {
             Ok(Ok(_)) => finished += 1,

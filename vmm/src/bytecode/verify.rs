@@ -36,6 +36,15 @@ pub struct Program {
 }
 
 impl Program {
+    pub fn new(bytecode: &Bytecode, layouts: &[Arc<Layout>]) -> Program {
+        let functions = bytecode.functions.iter();
+        Program {
+            functions: functions.map(|f| (f.name.clone(), Callee { types: f.types.clone() })).collect(),
+            layouts: layouts.to_vec(),
+            type_objects: bytecode.object_inits.iter().map(|(name, _)| name.clone()).collect(),
+        }
+    }
+
     pub fn layout(&self, name: &str) -> Option<&Arc<Layout>> {
         self.layouts.iter().find(|layout| layout.name == name)
     }
@@ -492,7 +501,16 @@ impl Rule<'_> {
                 let name = self.property(1)?;
                 let ty = match &object {
                     Ty::Named(id) => self.program.layouts[*id as usize].field(name).cloned(),
-                    Ty::Text | Ty::Array | Ty::IntArray | Ty::FloatArray if name == "length" => Some(Ty::Int),
+                    Ty::Text
+                    | Ty::Array
+                    | Ty::IntArray
+                    | Ty::FloatArray
+                    | Ty::SharedInts
+                    | Ty::SharedFloats
+                        if name == "length" =>
+                    {
+                        Some(Ty::Int)
+                    }
                     _ => None,
                 };
                 self.write(2, ty.unwrap_or(Ty::Any))
@@ -512,9 +530,14 @@ impl Rule<'_> {
             }
             Opcode::GetIndex => {
                 self.count(3)?;
-                self.read(0, Ty::Any)?;
+                let item = match self.read(0, Ty::Any)? {
+                    // A place outside the array ends the process, so there is always an item.
+                    Ty::IntArray | Ty::SharedInts => Ty::Int,
+                    Ty::FloatArray | Ty::SharedFloats => Ty::Float,
+                    _ => Ty::Any,
+                };
                 self.read(1, Ty::Any)?;
-                self.write(2, Ty::Any)
+                self.write(2, item)
             }
             Opcode::ArraySet => {
                 self.count(3)?;
@@ -522,6 +545,16 @@ impl Rule<'_> {
                     self.read(i, Ty::Any)?;
                 }
                 Ok(())
+            }
+            Opcode::Share => {
+                self.count(3)?;
+                self.read(0, Ty::Any)?;
+                let ty = match &self.operands[1] {
+                    OperandType::Type(Ty::Int) => Ty::SharedInts,
+                    OperandType::Type(Ty::Float) => Ty::SharedFloats,
+                    _ => return Err("only int and float items can be shared".to_string()),
+                };
+                self.write(2, ty)
             }
             Opcode::ArrayLen => {
                 self.count(2)?;
@@ -822,19 +855,20 @@ pub fn verify(bytecode: &Bytecode) -> Result<(), String> {
     };
     check_layouts(bytecode, layouts)?;
 
-    let mut program = Program { layouts: layouts.clone(), ..Program::default() };
+    let program = Program::new(bytecode, layouts);
+    let mut names = HashSet::new();
     for function in &bytecode.functions {
         let is_code = matches!(function.fn_type, FunctionType::Regular | FunctionType::Closure);
         if is_code != function.types.is_some() {
             return Err(format!("function '{}': has no types, or shouldn't have any", function.name));
         }
-        let callee = Callee { types: function.types.clone() };
-        if program.functions.insert(function.name.clone(), callee).is_some() {
+        if !names.insert(&function.name) {
             return Err(format!("function '{}': listed twice", function.name));
         }
     }
+    let mut names = HashSet::new();
     for (name, object) in &bytecode.object_inits {
-        if !program.type_objects.insert(name.clone()) {
+        if !names.insert(name) {
             return Err(format!("type '{}': listed twice", name));
         }
         let object = object.read().unwrap();

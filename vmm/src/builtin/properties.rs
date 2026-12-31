@@ -18,7 +18,16 @@ pub fn get_property(val: &Value, key: &str, _is_this: bool) -> Option<Value> {
         Value::Object(obj) => {
             if let Some(prop_val) = obj.read().unwrap().get_property(key) {
                 if let Value::Function(ref func) = prop_val {
-                    let mut cloned = func.read().unwrap().clone();
+                    // A method gets the object it was read from. A closure, or a method that already
+                    // has its object, is a value like any other and stays the same function.
+                    let mut cloned = {
+                        let func = func.read().unwrap();
+                        if func.bound_this.is_some() || matches!(func.fn_type, FunctionType::Closure) {
+                            drop(func);
+                            return Some(prop_val);
+                        }
+                        func.clone()
+                    };
                     cloned.bound_this = Some(val.clone());
                     Some(Value::Function(Arc::new(RwLock::new(cloned))))
                 } else {
@@ -70,12 +79,21 @@ pub fn get_property(val: &Value, key: &str, _is_this: bool) -> Option<Value> {
         },
         Value::IntArray(arr) => match key {
             "length" => Some(Value::Int(arr.read().unwrap().len() as i64)),
+            "push" => Some(native_bound_func("push", 1, val)),
             "pop" => Some(native_bound_func("pop", 0, val)),
             "get" => Some(native_bound_func("get", 1, val)),
             _ => None,
         },
+        Value::SharedInts(items) | Value::SharedFloats(items) => match key {
+            "length" => Some(Value::Int(items.len() as i64)),
+            "get" => Some(native_bound_func("get", 1, val)),
+            "add" => Some(native_bound_func("shared_add", 2, val)),
+            "swap_if" => Some(native_bound_func("shared_swap_if", 3, val)),
+            _ => None,
+        },
         Value::FloatArray(arr) => match key {
             "length" => Some(Value::Int(arr.read().unwrap().len() as i64)),
+            "push" => Some(native_bound_func("push", 1, val)),
             "pop" => Some(native_bound_func("pop", 0, val)),
             "get" => Some(native_bound_func("get", 1, val)),
             _ => None,
@@ -91,15 +109,20 @@ pub fn set_property(val: &Value, key: &str, new_val: Value, _is_this: bool) -> R
         return Ok(());
     };
     // Let go of the lock before looking at the new value, which can be this same object.
-    let (locked, layout) = {
+    let (locked, layout, replaces_method) = {
         let obj = obj.read().unwrap();
-        (obj.locked, obj.layout.clone())
+        // One object can have its own version of a method of its type.
+        let methods = obj.prototype.as_ref().filter(|_| matches!(new_val, Value::Function(_)));
+        let method = methods.and_then(|methods| methods.read().unwrap().get_property(key));
+        (obj.locked, obj.layout.clone(), matches!(method, Some(Value::Function(_))))
     };
     if locked {
         return Err(format!("can't change '{}' of a type while the program runs", key));
     }
     if let Some(layout) = layout {
-        layout.check_write(key, &new_val)?;
+        if !replaces_method || layout.field(key).is_some() {
+            layout.check_write(key, &new_val)?;
+        }
     }
     obj.write().unwrap().set_property(key, new_val, Protection::Writeable);
     Ok(())

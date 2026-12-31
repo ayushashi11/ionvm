@@ -5,9 +5,9 @@ pub mod executor;
 pub mod simd;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, Condvar};
+use std::sync::{Arc, Mutex, Condvar, RwLock};
 use crate::bytecode::instruction::{Bytecode, OperandType};
-use crate::lang::types::Value;
+use crate::lang::types::{Function, Value};
 use crate::native::NativeProgram;
 use crate::vm::frame::Frame;
 use crate::vm::process::{Process, ProcessState, WaitReason, WaitState};
@@ -43,10 +43,11 @@ fn new_process(
     bytecode: &Bytecode,
     native: Option<&NativeProgram>,
     function: usize,
+    value: Option<&Arc<RwLock<Function>>>,
     args: Vec<Value>,
 ) -> Result<Process, String> {
     let mut process = Process::new(pid, PROC_REDUCTIONS);
-    match native.and_then(|native| native.start(function, &args, pid)) {
+    match native.and_then(|native| native.start(bytecode, function, value, &args, pid, true)) {
         Some(call) => process.native = Some(call?),
         None => {
             let registers = bytecode.functions[function].register_count;
@@ -57,20 +58,40 @@ fn new_process(
 }
 
 impl Scheduler {
+    /// Start a process that calls a function by name. The caller must not keep using `args`.
     pub fn spawn_process(&self, func_name: &str, args: Vec<Value>) -> Result<usize, String> {
+        self.spawn(func_name, None, args)
+    }
+
+    /// Start a process. `function` is the value it was started from, if there is one: it holds what
+    /// a closure captured and the object that a method belongs to.
+    pub(crate) fn spawn(
+        &self,
+        func_name: &str,
+        function: Option<Arc<RwLock<Function>>>,
+        args: Vec<Value>,
+    ) -> Result<usize, String> {
         let fn_idx = self
             .function_indices
             .get(func_name)
             .copied()
             .ok_or_else(|| format!("function '{}' not found", func_name))?;
         if let Some(types) = &self.bytecode.functions[fn_idx].types {
-            types.check_call(func_name, &Value::Nil, &args)?;
+            let this = function.as_ref().and_then(|function| function.read().unwrap().bound_this.clone());
+            types.check_call(func_name, &this.unwrap_or(Value::Nil), &args)?;
         }
 
+        let pid = {
+            let mut state = self.state.lock().unwrap();
+            state.next_pid += 1;
+            state.next_pid - 1
+        };
+        let mut proc = new_process(pid, &self.bytecode, self.native.as_ref(), fn_idx, function.as_ref(), args)?;
+        if let (Some(frame), Some(function)) = (proc.frame_stack.last_mut(), function) {
+            frame.closure_env = function.read().unwrap().closure_env.clone();
+            frame.bound_function = Some(function);
+        }
         let mut state = self.state.lock().unwrap();
-        let pid = state.next_pid;
-        let proc = new_process(pid, &self.bytecode, self.native.as_ref(), fn_idx, args)?;
-        state.next_pid += 1;
 
         state.active_processes += 1;
         state.ready_queue.push_back(proc);
@@ -270,15 +291,21 @@ impl IonVM {
     }
 
     pub fn new_with_options(bytecode: Bytecode, enable_cuda: bool, enable_jit: bool) -> Result<Self, String> {
-        Self::load(bytecode, enable_cuda, enable_jit, false)
+        Self::load(bytecode, enable_cuda, enable_jit, None)
     }
 
-    /// Run the functions that only use numbers and booleans as native code. The file must have types.
+    /// Run what can be native as native code, and the rest in the interpreter. The file must have types.
     pub fn new_native(bytecode: Bytecode) -> Result<Self, String> {
-        Self::load(bytecode, false, false, true)
+        Self::load(bytecode, false, false, Some(false))
     }
 
-    fn load(mut bytecode: Bytecode, enable_cuda: bool, enable_jit: bool, native: bool) -> Result<Self, String> {
+    /// Like `new_native`, but native code collects garbage at every allocation and checks every
+    /// address it uses. This is slow. It is for finding mistakes in the VM.
+    pub fn new_native_checked(bytecode: Bytecode) -> Result<Self, String> {
+        Self::load(bytecode, false, false, Some(true))
+    }
+
+    fn load(mut bytecode: Bytecode, enable_cuda: bool, enable_jit: bool, native: Option<bool>) -> Result<Self, String> {
         // Load external native dynamic libraries declared in bytecode metadata
         for decl in &bytecode.native_declarations {
             crate::builtin::native_lib::load_native_library(&decl.lib_name, &decl.namespace)
@@ -296,7 +323,7 @@ impl IonVM {
         }
 
         // The compiler relies on what `verify` just proved, so it goes before the optimizer.
-        let native = if native { Some(NativeProgram::compile(&bytecode)?) } else { None };
+        let native = native.map(|checking| NativeProgram::compile(&bytecode, checking)).transpose()?;
 
         optimizer::optimize_bytecode(&mut bytecode);
 
@@ -337,7 +364,7 @@ impl IonVM {
         let mut ready_queue = VecDeque::new();
         let main_proc_id = 0;
         let main_proc =
-            new_process(main_proc_id, &bytecode, native.as_ref(), main_fn_index, Vec::new())?;
+            new_process(main_proc_id, &bytecode, native.as_ref(), main_fn_index, None, Vec::new())?;
         ready_queue.push_back(main_proc);
 
         let state = SchedulerState {

@@ -72,6 +72,8 @@ Every instruction consists of an `Opcode` and zero or more operands (`OperandTyp
 | 31 | `swap` | `Swap r1, r2` | Swaps contents of two registers. |
 | 32 | `nop` | `Nop` | No-operation. |
 
+`add`, `sub`, `mul`, `div` and `rem` also work item by item on arrays of ints or floats. A single number on either side goes with every item, and floats win over ints as they do for single numbers. Two arrays of different lengths, or an int item divided by zero, end the process. The vector instructions (`v_add_i` and the rest) follow the same rules.
+
 ### 3.2 Specialized Integer & Float Arithmetic (`33..48`)
 | Opcode | Mnemonic | Format | Description |
 |---|---|---|---|
@@ -242,7 +244,7 @@ A compiler can write types into a file. The VM then checks the whole file before
 
 ### 5.1 Format
 1. The 8 bytes `IonVMbc\0`. No untyped file can start with them: read as a function count, they are far over the limit.
-2. `u64` format version, now `2`. The VM refuses any other version. Raise it when the format or the meaning of an instruction changes.
+2. `u64` format version, now `3`. The VM refuses any other version. Raise it when the format or the meaning of an instruction changes.
 3. The same contents as an untyped file (section 4).
 4. `u64` layout count, then each layout: name, `struct` or `enum`, `u64` member count, members. A struct member is a field name and its type. An enum member is a variant name, a `u64` count and its payload types.
 5. For each function, in order: a `bool` that says if it has types, then its parameter types, result type, `this` type, and one type per register. Lists start with a `u64` count. Bytecode functions must have types, and native functions must not.
@@ -254,6 +256,7 @@ A compiler can write types into a file. The VM then checks the whole file before
 | nil, int, float, bool, text | `nil` `int` `float` `bool` `text` | One kind of value. |
 | [any] | `array` | A general array or a tuple. The VM doesn't record what its items are, so an item read from it is `any`. |
 | [int], [float] | `int_array` `float_array` | An unboxed array. |
+| shared [int], shared [float] | `shared_ints` `shared_floats` | An array of numbers that several processes can read and change. |
 | struct or enum | `named`, `u64` layout number | An instance of that layout. |
 | function | `fn`, parameter types, result type | A function value with exactly those types. |
 
@@ -273,7 +276,10 @@ These end the process with an error:
 - a `cast` that finds another type
 - a call or spawn through a value, when the arguments or `this` don't fit the function
 - storing a value of another type in a struct field, through a value the checker knows nothing about
-- changing a type object. Types are locked once the program has loaded. Setting a method on one object is allowed.
+- reading or writing an array at an index that is outside it, or that isn't an int
+- putting an item of another kind in an array of numbers, by index or with `push`
+- writing a field that the struct doesn't declare. One object can still get its own version of a method.
+- changing a type object. Types are locked once the program has loaded.
 
 ### 5.5 Instructions
 | Opcode | Mnemonic | Format | Description |
@@ -281,3 +287,12 @@ These end the process with an error:
 | 160 | `cast` | `Cast val, type, dst` | Copies `val` to `dst` if it has the type, or ends the process. |
 | 161 | `new_struct` | `NewStruct name, [regs], dst` | Makes a struct from the registers, in field order. |
 | 162 | `trap` | `Trap message` | Ends the process with a message. |
+| 163 | `share` | `Share arr, type, dst` | Copies an array into a new shared array. `type` is `int` or `float`, and every item must have it. |
+
+### 5.6 What processes share
+A value that is sent, or given to a spawned process, is copied with everything in it. The copy keeps its shape: two references to one object are still two references to one object, and cycles stay cycles. In a file without types, an array constant is still one array for all processes. What isn't copied can't change (type objects and functions without captured values) or is a shared array.
+
+A shared array has a fixed length and holds only ints or only floats. Every process that gets it sees the same items. Each read and write of an item is one atomic step, and all processes agree on one order of these steps. Its methods are:
+- `add(i, n)` adds to an item and gives the old value
+- `swap_if(i, expected, new)` stores `new` if the item is still `expected`, and gives whether it did. Floats are compared bit by bit.
+- `get(i)` gives an option, and `length` the number of items

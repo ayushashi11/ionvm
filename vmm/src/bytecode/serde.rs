@@ -27,7 +27,7 @@ pub enum SerError {
 const MAGIC: [u8; 8] = *b"IonVMbc\0";
 /// The version of the typed format. Raise it when the format or the meaning of an instruction
 /// changes.
-pub const FORMAT_VERSION: u64 = 2;
+pub const FORMAT_VERSION: u64 = 3;
 
 /// Most items to make room for before reading any, so a damaged count can't use up the memory.
 const MAX_RESERVE: usize = 1024;
@@ -366,6 +366,8 @@ pub fn write_value<W: Write>(w: &mut W, val: &Value) -> Result<(), SerError> {
                 write_bool(w, *item)?;
             }
         }
+        // Shared memory belongs to a running program.
+        Value::SharedInts(_) | Value::SharedFloats(_) => return Err(SerError::UnsupportedSerialization),
     }
     Ok(())
 }
@@ -876,6 +878,8 @@ pub fn write_type<W: Write>(w: &mut W, ty: &Ty) -> Result<(), SerError> {
         Ty::Array => write_string(w, "array"),
         Ty::IntArray => write_string(w, "int_array"),
         Ty::FloatArray => write_string(w, "float_array"),
+        Ty::SharedInts => write_string(w, "shared_ints"),
+        Ty::SharedFloats => write_string(w, "shared_floats"),
         Ty::Named(id) => {
             write_string(w, "named")?;
             write_u64(w, *id as u64)
@@ -901,6 +905,8 @@ pub fn read_type<R: Read>(r: &mut R) -> Result<Ty, SerError> {
         "array" => Ok(Ty::Array),
         "int_array" => Ok(Ty::IntArray),
         "float_array" => Ok(Ty::FloatArray),
+        "shared_ints" => Ok(Ty::SharedInts),
+        "shared_floats" => Ok(Ty::SharedFloats),
         "named" => u32::try_from(read_u64(r)?)
             .map(Ty::Named)
             .map_err(|_| SerError::InvalidTag("type number is too large".to_string())),
