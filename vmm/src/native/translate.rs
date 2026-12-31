@@ -115,7 +115,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if plan.captures() {
             args.push(self.load_slot(function, 32, &Ty::Array));
         }
-        args.extend(self.check_arguments(given, plan.types, &self.name.clone())?);
+        let Some(given) = self.check_arguments(given, plan.types, &self.name.clone())? else {
+            self.finish();
+            return Ok(());
+        };
+        args.extend(given);
         let result = self.call_native(self.index, args, &plan.types.ret);
         let (tag, payload) = self.pair(result);
         self.b.ins().return_(&[tag, payload]);
@@ -123,7 +127,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         Ok(())
     }
 
-    fn check_arguments(&mut self, args: Vec<Val>, types: &FnTypes, function: &str) -> Result<Vec<Val>, Unsupported> {
+    /// `None` if one of them never fits, and the call always fails.
+    fn check_arguments(&mut self, args: Vec<Val>, types: &FnTypes, function: &str) -> Result<Option<Vec<Val>>, Unsupported> {
         let mut checked = Vec::new();
         for (i, (arg, ty)) in args.into_iter().zip(&types.params).enumerate() {
             let failure = Failure::Argument {
@@ -132,9 +137,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 // As `FnTypes::check_call` writes it.
                 expected: ty.to_string(),
             };
-            checked.push(self.cast(arg, ty, failure).ok_or("passes an argument of the wrong type")?);
+            let Some(arg) = self.cast(arg, ty, failure) else { return Ok(None) };
+            // A cast to `any` leaves the value as it is, but the callee takes it as an `any`.
+            checked.push(self.typed(arg, ty)?);
         }
-        Ok(checked)
+        Ok(Some(checked))
     }
 
     /// Call a native function whose parameters have exactly the types of `args`.
@@ -409,6 +416,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     /// Is the header that of a `ty`?
     fn header_is(&mut self, header_word: Ir, ty: &Ty) -> Ir {
+        if let Ty::SharedStruct(id) = ty {
+            return self.b.ins().icmp_imm_s(IntCC::Equal, header_word, header(SHARED_STRUCT, *id) as i64);
+        }
         if let Ty::Named(id) = ty {
             let shapes = self.build.runtime.shapes.of_layout(*id);
             let first = self.number(header(OBJECT, shapes.start as u32) as i64);
@@ -562,7 +572,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     /// The length of an array or text, whose type is known.
     fn length(&mut self, object: Ir, ty: &Ty) -> Ir {
         self.check_object(object, ty);
-        let offset = if matches!(ty, Ty::SharedInts | Ty::SharedFloats) { 16 } else { 8 };
+        let offset = if is_shared_type(ty) { 16 } else { 8 };
         self.b.ins().load(ir::I64, MEMORY, object, field(offset))
     }
 
@@ -577,7 +587,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn item_address(&mut self, array: Ir, ty: &Ty, index: Ir) -> Ir {
-        let shared = matches!(ty, Ty::SharedInts | Ty::SharedFloats);
+        let shared = is_shared_type(ty);
         let items = self.b.ins().load(ir::I64, MEMORY, array, field(if shared { 8 } else { 16 }));
         let offset = self.b.ins().ishl_imm(index, if *ty == Ty::Array { 4 } else { 3 });
         self.b.ins().iadd(items, offset)
@@ -1094,9 +1104,20 @@ impl<'a, 'b> Translator<'a, 'b> {
             }
             Share => {
                 let array = self.value(&ops[0])?;
-                let is_float = ops[1] == OperandType::Type(Ty::Float);
-                let ty = if is_float { Ty::SharedFloats } else { Ty::SharedInts };
-                let shared = self.ask(Help::Share, is_float as u32, &[array], &ty);
+                let (extra, ty) = match &ops[1] {
+                    OperandType::Type(Ty::Int) => (0, Ty::SharedInts),
+                    OperandType::Type(Ty::Float) => (1, Ty::SharedFloats),
+                    OperandType::Type(Ty::Bool) => (2, Ty::SharedBools),
+                    // A struct: the checker found which.
+                    _ => match &ops[2] {
+                        OperandType::Register(to) => match self.plan.registers.get(*to) {
+                            Some(ty @ Ty::SharedStruct(_)) => (3, ty.clone()),
+                            _ => (3, Ty::Any),
+                        },
+                        _ => (3, Ty::Any),
+                    },
+                };
+                let shared = self.ask(Help::Share, extra, &[array], &ty);
                 self.write(&ops[2], shared)?;
             }
             fast => {
@@ -1164,8 +1185,15 @@ impl<'a, 'b> Translator<'a, 'b> {
             _ => None,
         };
         let owner = self.value(callee)?;
+        self.call_method(method, owner, args)
+    }
+
+    /// Call a method of `owner`, or `owner` itself if there is no method.
+    fn call_method(&mut self, method: Option<Method>, owner: Val, args: Vec<Val>) -> Result<Option<Val>, Unsupported> {
+        let facts = self.build.facts;
         match method {
             None => self.call_value(owner, args).map(Some),
+            Some(Method::Dynamic(name)) => self.call_dynamic(&name, owner, args).map(Some),
             Some(Method::Builtin(name)) => {
                 let args = std::iter::once(owner).chain(args).collect();
                 self.builtin(&name, args).map(Some)
@@ -1191,10 +1219,54 @@ impl<'a, 'b> Translator<'a, 'b> {
                     return Err("calls a method on a type".to_string());
                 }
                 let mut given = self.hidden(index, owner)?;
-                given.extend(self.check_arguments(args, types, &function.name)?);
+                let Some(args) = self.check_arguments(args, types, &function.name)? else { return Ok(None) };
+                given.extend(args);
                 Ok(Some(self.call_native(index, given, &types.ret)))
             }
         }
+    }
+
+    /// Call the method `name` of a value whose type is only known while the program runs: one branch
+    /// for each type that has such a method, each the same as a call where the type is known. A value
+    /// of another type is called like the interpreter would: through its field of that name.
+    fn call_dynamic(&mut self, name: &str, owner: Val, args: Vec<Val>) -> Result<Val, Unsupported> {
+        let owner = self.to_any(owner);
+        let Val::Any(tag, bits, address) = owner.clone() else { unreachable!("to_any gives an any") };
+        let done = self.b.create_block();
+        for ty in [ir::I64, ir::I64, ir::I64] {
+            self.b.append_block_param(done, ty);
+        }
+        let leave = |this: &mut Self, result: Val| {
+            let (tag, bits, address) = this.parts(result);
+            this.b.ins().jump(done, &[tag.into(), bits.into(), address.into()]);
+        };
+        for (ty, method) in self.build.facts.candidates(name) {
+            let other = self.b.create_block();
+            if slot_kind(&ty) == SlotKind::Word {
+                let same = self.b.ins().icmp_imm_s(IntCC::Equal, tag, tag_of(&ty) as i64);
+                self.go_on_if(same, other);
+            } else {
+                let is_ref = self.b.ins().icmp_imm_s(IntCC::Equal, tag, REF as i64);
+                self.go_on_if(is_ref, other);
+                let header_word = self.b.ins().load(ir::I64, MEMORY, address, field(0));
+                let same = self.header_is(header_word, &ty);
+                self.go_on_if(same, other);
+            }
+            let typed = self.unpack(owner.clone(), &ty);
+            if let Some(result) = self.call_method(Some(method), typed, args.clone())? {
+                leave(self, result);
+            }
+            self.b.switch_to_block(other);
+        }
+        let _ = bits;
+        let field = self.build.name(name);
+        let callee = self.ask(Help::Field, field, &[owner], &Ty::Any);
+        let result = self.call_value(callee, args)?;
+        leave(self, result);
+        self.b.switch_to_block(done);
+        let params = self.b.block_params(done).to_vec();
+        self.b.declare_value_needs_stack_map(params[2]);
+        Ok(Val::Any(params[0], params[1], params[2]))
     }
 
     /// The arguments of a native function that come before the ones in its signature.
@@ -1361,6 +1433,27 @@ impl<'a, 'b> Translator<'a, 'b> {
                     return Ok(self.load_slot(*object, slot.offset, &slot.ty));
                 }
             }
+            Val::Ref(object, ty @ Ty::SharedStruct(layout)) => {
+                if let Some((at, field)) = self.shared_field(*object, ty, *layout, name) {
+                    let bits = self.b.ins().atomic_load(ir::I64, MEMORY, at);
+                    return Ok(match field {
+                        Ty::Float => Val::Float(self.b.ins().bitcast(ir::F64, MemFlagsData::new(), bits)),
+                        Ty::Bool => Val::Bool(self.b.ins().icmp_imm(IntCC::NotEqual, bits, 0)),
+                        _ => Val::Int(bits),
+                    });
+                }
+                // A struct inside: the VM makes a view of the same block.
+                let inner = self.build.runtime.shared_shapes.get(*layout as usize).and_then(|shape| {
+                    match &shape.as_ref()?.field(name)?.kind {
+                        crate::lang::shared::FieldKind::Struct(inner) => Some(inner.layout.id),
+                        _ => None,
+                    }
+                });
+                if let Some(inner) = inner {
+                    let name = self.build.name(name);
+                    return Ok(self.ask(Help::Field, name, &[value.clone()], &Ty::SharedStruct(inner)));
+                }
+            }
             Val::Ref(object, ty) if name == "length" && kind_of(ty).is_some() => {
                 return Ok(Val::Int(self.length(*object, ty)));
             }
@@ -1376,7 +1469,31 @@ impl<'a, 'b> Translator<'a, 'b> {
         Ok(self.ask(Help::Field, name, &[value], &Ty::Any))
     }
 
+    /// The address of a shared struct's field, and its type.
+    /// Only for a number or bool field; the VM makes the view of a struct inside.
+    fn shared_field(&mut self, object: Ir, ty: &Ty, layout: u32, name: &str) -> Option<(Ir, Ty)> {
+        let shape = self.build.runtime.shared_shapes.get(layout as usize)?.as_ref()?;
+        let found = shape.field(name)?;
+        let crate::lang::shared::FieldKind::Word(item) = &found.kind else { return None };
+        let (place, item) = (found.at, item.clone());
+        self.check_object(object, ty);
+        let block = self.b.ins().load(ir::I64, MEMORY, object, field(8));
+        let first = self.b.ins().load(ir::I64, MEMORY, object, field(24));
+        let word = self.b.ins().iadd_imm_s(first, place as i64);
+        let offset = self.b.ins().ishl_imm(word, 3);
+        Some((self.b.ins().iadd(block, offset), item))
+    }
+
     fn set_property(&mut self, object: Val, name: &str, value: Val) -> Result<(), Unsupported> {
+        if let Val::Ref(object, ty @ Ty::SharedStruct(layout)) = &object {
+            let (object, ty, layout) = (*object, ty.clone(), *layout);
+            if let Some((at, field)) = self.shared_field(object, &ty, layout, name) {
+                let value = self.typed(value, &field)?;
+                let (_, bits, _) = self.parts(value);
+                self.b.ins().atomic_store(MEMORY, bits, at);
+                return Ok(());
+            }
+        }
         if let Val::Ref(object, Ty::Named(layout)) = &object {
             if let Some(slot) = self.slot(*layout, name) {
                 let value = self.typed(value, &slot.ty)?;
@@ -1409,6 +1526,10 @@ impl<'a, 'b> Translator<'a, 'b> {
                 let bits = self.b.ins().atomic_load(ir::I64, MEMORY, at);
                 Val::Float(self.b.ins().bitcast(ir::F64, MemFlagsData::new(), bits))
             }
+            Ty::SharedBools => {
+                let bits = self.b.ins().atomic_load(ir::I64, MEMORY, at);
+                Val::Bool(self.b.ins().icmp_imm(IntCC::NotEqual, bits, 0))
+            }
             _ => self.load_slot(at, START, &item),
         }
     }
@@ -1418,7 +1539,7 @@ impl<'a, 'b> Translator<'a, 'b> {
             let fits = item_type(ty).and_then(|want| self.typed(item.clone(), &want).ok());
             if let Some(item) = fits {
                 let at = self.item(*address, ty, *index);
-                if matches!(ty, Ty::SharedInts | Ty::SharedFloats) {
+                if is_shared_type(ty) {
                     let (_, bits, _) = self.parts(item);
                     self.b.ins().atomic_store(MEMORY, bits, at);
                 } else {
@@ -1882,8 +2003,14 @@ fn item_type(ty: &Ty) -> Option<Ty> {
         Ty::Array => Some(Ty::Any),
         Ty::IntArray | Ty::SharedInts => Some(Ty::Int),
         Ty::FloatArray | Ty::SharedFloats => Some(Ty::Float),
+        Ty::SharedBools => Some(Ty::Bool),
         _ => None,
     }
+}
+
+/// Is this a shared array, whose items are words in a shared block?
+fn is_shared_type(ty: &Ty) -> bool {
+    matches!(ty, Ty::SharedInts | Ty::SharedFloats | Ty::SharedBools)
 }
 
 fn value_type(value: &Val) -> Ty {

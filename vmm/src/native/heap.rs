@@ -325,7 +325,8 @@ unsafe fn size_of(object: *const u64, shapes: &Shapes) -> usize {
             RECORD => RECORD_SIZE,
             OBJECT => shapes.shapes[id(header) as usize].size,
             FUNCTION => FUNCTION_SIZE,
-            SHARED_INTS | SHARED_FLOATS => SHARED_SIZE,
+            SHARED_INTS | SHARED_FLOATS | SHARED_BOOLS => SHARED_SIZE,
+            SHARED_STRUCT => SHARED_STRUCT_SIZE,
             _ => broken(header),
         }
     }

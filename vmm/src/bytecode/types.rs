@@ -25,6 +25,9 @@ pub enum Ty {
     /// Numbers that processes share. See `lang::shared`.
     SharedInts,
     SharedFloats,
+    SharedBools,
+    /// A shared struct of numbers and bools: an index into `Bytecode::layouts`.
+    SharedStruct(u32),
     /// A struct or enum: an index into `Bytecode::layouts`.
     Named(u32),
     Fn(Arc<FnSig>),
@@ -157,7 +160,9 @@ impl Ty {
             | (Ty::IntArray, Value::IntArray(_))
             | (Ty::FloatArray, Value::FloatArray(_))
             | (Ty::SharedInts, Value::SharedInts(_))
-            | (Ty::SharedFloats, Value::SharedFloats(_)) => true,
+            | (Ty::SharedFloats, Value::SharedFloats(_))
+            | (Ty::SharedBools, Value::SharedBools(_)) => true,
+            (Ty::SharedStruct(id), Value::SharedStruct(view)) => view.shape.layout.id == *id,
             (Ty::Named(id), Value::Object(object)) => {
                 object.read().unwrap().layout.as_ref().is_some_and(|layout| layout.id == *id)
             }
@@ -185,6 +190,8 @@ impl fmt::Display for Ty {
             Ty::FloatArray => write!(f, "[float]"),
             Ty::SharedInts => write!(f, "shared [int]"),
             Ty::SharedFloats => write!(f, "shared [float]"),
+            Ty::SharedBools => write!(f, "shared [bool]"),
+            Ty::SharedStruct(id) => write!(f, "shared type #{id}"),
             Ty::Named(id) => write!(f, "type#{}", id),
             Ty::Fn(sig) => {
                 write!(f, "fn(")?;
@@ -213,8 +220,11 @@ pub fn describe(value: &Value) -> String {
         Value::FloatArray(_) => "[float]".to_string(),
         Value::SharedInts(_) => "shared [int]".to_string(),
         Value::SharedFloats(_) => "shared [float]".to_string(),
+        Value::SharedBools(_) => "shared [bool]".to_string(),
+        Value::SharedStruct(view) => format!("shared {}", view.name()),
         Value::V4Int(_) | Value::V4Float(_) | Value::V4Bool(_) => "vector".to_string(),
         Value::Function(_) => "function".to_string(),
+        Value::Handle(_) => "handle".to_string(),
         Value::Object(object) => match &object.read().unwrap().layout {
             Some(layout) => layout.name.clone(),
             None => "record".to_string(),

@@ -1,5 +1,6 @@
 pub mod copy;
 pub mod format;
+pub mod handle;
 pub mod matcher;
 pub mod shared;
 pub mod types;

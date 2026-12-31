@@ -28,4 +28,3 @@ Key-value text format (case-sensitive):
 ## 🛠️ Tooling
 - **Builder:** `vmm/src/ionpack.rs` (`IonPackBuilder`).
 - **Reader:** `vmm/src/ionpack.rs` (`IonPackReader`).
-- **Python:** `python-ionvm/ionvm/ionpack.py`.

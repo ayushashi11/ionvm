@@ -34,6 +34,21 @@ fn int(item: &Value) -> Result<i64, String> {
     }
 }
 
+fn boolean(item: &Value) -> Result<bool, String> {
+    match item {
+        Value::Bool(item) => Ok(*item),
+        item => Err(wrong_item("bool", &describe(item))),
+    }
+}
+
+/// The word and type of a number or bool field of a shared struct, named by `field`.
+fn shared_field<'a>(view: &'a crate::lang::shared::SharedView, field: &Value) -> Result<(usize, &'a Ty), String> {
+    let Value::String(name) = field else {
+        return Err(format!("a field of a shared struct is named by a text, not {}", describe(field)));
+    };
+    view.word(name)
+}
+
 fn float(item: &Value) -> Result<f64, String> {
     match item {
         Value::Float(item) => Ok(*item),
@@ -60,6 +75,7 @@ pub fn read(array: &Value, index: &Value) -> Result<Value, String> {
         Value::SharedFloats(items) => {
             Value::Float(f64::from_bits(items.load(place(index, items.len())?)))
         }
+        Value::SharedBools(items) => Value::Bool(items.load(place(index, items.len())?) != 0),
         Value::Object(object) => match index {
             Value::Int(index) => {
                 object.read().unwrap().get_property(&index.to_string()).unwrap_or(Value::Nil)
@@ -95,6 +111,7 @@ pub fn write(array: &Value, index: &Value, item: Value) -> Result<(), String> {
         Value::SharedFloats(items) => {
             items.store(place(index, items.len())?, float(&item)?.to_bits());
         }
+        Value::SharedBools(items) => items.store(place(index, items.len())?, boolean(&item)? as u64),
         other => return Err(format!("can't store an item in {}", describe(other))),
     }
     Ok(())
@@ -138,6 +155,11 @@ fn shared_add(array: &Value, index: &Value, n: &Value) -> Result<Value, String> 
             let place = place(index, items.len())?;
             Ok(Value::Float(items.add_float(place, float(n)?)))
         }
+        Value::SharedStruct(view) => match shared_field(view, index)? {
+            (place, Ty::Int) => Ok(Value::Int(view.block.add_int(place, int(n)?))),
+            (place, Ty::Float) => Ok(Value::Float(view.block.add_float(place, float(n)?))),
+            (_, ty) => Err(format!("can't add to a {ty} field")),
+        },
         other => Err(not_shared(other)),
     }
 }
@@ -154,6 +176,16 @@ fn swap_if(array: &Value, index: &Value, expected: &Value, new: &Value) -> Resul
             let place = place(index, items.len())?;
             let (expected, new) = (float(expected)?, float(new)?);
             Ok(Value::Bool(items.swap_if(place, expected.to_bits(), new.to_bits())))
+        }
+        Value::SharedBools(items) => {
+            let place = place(index, items.len())?;
+            let (expected, new) = (boolean(expected)?, boolean(new)?);
+            Ok(Value::Bool(items.swap_if(place, expected as u64, new as u64)))
+        }
+        Value::SharedStruct(view) => {
+            let (place, ty) = shared_field(view, index)?;
+            let (expected, new) = (crate::lang::shared::to_word(ty, expected)?, crate::lang::shared::to_word(ty, new)?);
+            Ok(Value::Bool(view.block.swap_if(place, expected, new)))
         }
         other => Err(not_shared(other)),
     }
@@ -176,6 +208,22 @@ pub fn share(array: &Value, item: &Ty) -> Result<Value, String> {
             let items: Result<Vec<_>, _> = items.read().unwrap().iter().map(float).collect();
             Ok(Value::SharedFloats(Shared::from_floats(&items?)))
         }
+        (Value::Array(items), Ty::Bool) => {
+            let items: Result<Vec<_>, _> = items.read().unwrap().iter().map(boolean).collect();
+            Ok(Value::SharedBools(Shared::from_ints(&items?.into_iter().map(i64::from).collect::<Vec<_>>())))
+        }
         (other, item) => Err(format!("{} can't be shared as an array of {}", describe(other), item)),
     }
+}
+
+/// Copy a struct of numbers, bools and structs of them into a new shared one. `layouts` are the
+/// program's, which the struct's fields name.
+pub fn share_struct(value: &Value, layouts: &[std::sync::Arc<crate::bytecode::types::Layout>]) -> Result<Value, String> {
+    let layout = match value {
+        Value::Object(object) => object.read().unwrap().layout.clone(),
+        _ => None,
+    };
+    let layout = layout.ok_or_else(|| format!("{} can't be shared", describe(value)))?;
+    let shape = crate::lang::shared::SharedShape::new(layouts, layout.id)?;
+    Ok(Value::SharedStruct(crate::lang::shared::SharedView::share(value, &shape)?))
 }

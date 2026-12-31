@@ -689,7 +689,7 @@ impl Writer<'_> {
 
     fn statement(&mut self) {
         use Opcode::*;
-        match self.random.below(28) {
+        match self.random.below(30) {
             0 | 1 => {
                 let to = self.random.below(kinds().len());
                 let ty = kinds()[to].clone();
@@ -830,6 +830,17 @@ impl Writer<'_> {
                     self.add(LoadConst, vec![from, any.clone()]);
                 }
                 self.add(Cast, vec![any, OperandType::Type(ty), R(to)]);
+            }
+            28 | 29 => {
+                // A method of a value whose type is only known while it runs. Not `to_int`: its result
+                // needs the Result type, which this program lacks.
+                let (name, args) = self.random.pick(&[("bump", 1), ("push", 1), ("get", 1), ("trim", 0), ("repeat", 1), ("length", 0)]);
+                let owner = self.reg(&Ty::Any);
+                let method = self.new_register(Ty::Any);
+                self.add(GetProp, vec![owner, prop(name), R(method)]);
+                let args = (0..args).map(|_| if self.random.below(2) == 0 { int(1) } else { self.some() }).collect();
+                let to = self.register(&Ty::Any);
+                self.code.push(call(R(method), args, to));
             }
             26 | 27 => {
                 // A message to the process itself is a copy, so a change after sending doesn't show.

@@ -37,7 +37,24 @@ pub(super) enum Method {
     /// A method of a type object, which the function doesn't look at.
     Static(usize),
     Builtin(String),
+    /// A method of a value whose type isn't known. The call looks at the value's type while it runs,
+    /// and calls the method of that type.
+    Dynamic(String),
 }
+
+/// The types whose values can be told apart while the program runs, apart from structs and enums.
+pub(super) const BUILT_IN_TYPES: [Ty; 10] = [
+    Ty::Int,
+    Ty::Float,
+    Ty::Bool,
+    Ty::Text,
+    Ty::Array,
+    Ty::IntArray,
+    Ty::FloatArray,
+    Ty::SharedInts,
+    Ty::SharedFloats,
+    Ty::SharedBools,
+];
 
 pub(super) struct Plan<'a> {
     pub function: &'a Function,
@@ -127,6 +144,16 @@ impl<'a> Facts<'a> {
             Ty::FloatArray => Value::FloatArray(Arc::default()),
             Ty::SharedInts => Value::SharedInts(Shared::from_ints(&[])),
             Ty::SharedFloats => Value::SharedFloats(Shared::from_floats(&[])),
+            Ty::SharedBools => Value::SharedBools(Shared::from_ints(&[])),
+            Ty::SharedStruct(id) => {
+                let shape = crate::lang::shared::SharedShape::new(&self.program.layouts, *id).ok()?;
+                return match name {
+                    _ if shape.field(name).is_some() => None,
+                    "add" => Some(Method::Builtin("shared_add".to_string())),
+                    "swap_if" => Some(Method::Builtin("shared_swap_if".to_string())),
+                    _ => None,
+                };
+            }
             Ty::Named(id) => {
                 let layout = &self.program.layouts[*id as usize];
                 if layout.field(name).is_some() {
@@ -137,6 +164,12 @@ impl<'a> Facts<'a> {
             _ => return None,
         };
         self.method_named(&get_property(&sample, name, false)?)
+    }
+
+    /// Every type that has a method with this name, with the method.
+    pub fn candidates(&self, name: &str) -> Vec<(Ty, Method)> {
+        let named = (0..self.program.layouts.len()).map(|id| Ty::Named(id as u32));
+        BUILT_IN_TYPES.into_iter().chain(named).filter_map(|ty| Some((ty.clone(), self.method(&ty, name)?))).collect()
     }
 
     /// The function behind a method that isn't a built-in one.
@@ -238,7 +271,11 @@ impl<'a> Facts<'a> {
                 continue;
             }
             let ty = self.operand_type(plan, object);
-            if let Some(method) = self.method(&ty, name) {
+            let method = match self.method(&ty, name) {
+                None if ty == Ty::Any && self.is_method(name) => Some(Method::Dynamic(name.clone())),
+                method => method,
+            };
+            if let Some(method) = method {
                 if only_called.contains(to) && written[to] == 1 {
                     plan.methods.insert(*to, method);
                     plan.registers[*to] = ty;
@@ -348,6 +385,18 @@ impl<'a> Facts<'a> {
                         plan.strict.insert(*index);
                     }
                     Some(Method::Builtin(name)) => builtin(name, ops.len() - 2)?,
+                    Some(Method::Dynamic(name)) => {
+                        for (_, method) in self.candidates(name) {
+                            match method {
+                                Method::Function(index) => {
+                                    plan.needs.insert(index);
+                                    plan.strict.insert(index);
+                                }
+                                Method::Builtin(name) => builtin(&name, ops.len() - 2)?,
+                                _ => {}
+                            }
+                        }
+                    }
                     None => {}
                 },
                 _ => {}
@@ -361,11 +410,22 @@ impl<'a> Facts<'a> {
 /// Can native code call this function through the VM when it stays interpreted?
 ///
 /// Only if every value that goes in or comes out is one that needs no copy to stay the same value:
-/// a number, a bool, nil, a text, or a shared array. A copy of anything that can change would hide
+/// a number, a bool, nil, a text, or a shared array or struct. A copy of anything that can change would hide
 /// the changes from one side, so a caller that passes such values stays interpreted too.
 pub(super) fn through_vm(function: &Function) -> bool {
     let crosses = |ty: &Ty| {
-        matches!(ty, Ty::Nil | Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::SharedInts | Ty::SharedFloats)
+        matches!(
+            ty,
+            Ty::Nil
+                | Ty::Int
+                | Ty::Float
+                | Ty::Bool
+                | Ty::Text
+                | Ty::SharedInts
+                | Ty::SharedFloats
+                | Ty::SharedBools
+                | Ty::SharedStruct(_)
+        )
     };
     function.fn_type == FunctionType::Regular
         && function.types.as_ref().is_some_and(|types| {

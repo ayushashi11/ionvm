@@ -15,13 +15,19 @@ pub const COPIED_PER_REDUCTION: usize = 64;
 
 /// Copy a value. Also returns its size, in values and 8-byte words.
 pub fn copy_value(value: &Value) -> (Value, usize) {
+    let (copy, size, _) = copy_message(value);
+    (copy, size)
+}
+
+/// A copy to send to another process, and the handles in it, which move with it.
+pub fn copy_message(value: &Value) -> (Value, usize, Vec<Arc<crate::lang::handle::Handle>>) {
     let mut copier = Copier::default();
     let copy = copier.value(value);
     // The parts wait in a list, so a very deep value can't overflow the stack.
     while let Some(part) = copier.waiting.pop() {
         copier.fill(part);
     }
-    (copy, copier.size)
+    (copy, copier.size, copier.handles)
 }
 
 /// A new container that is still empty, and the one to copy from.
@@ -37,6 +43,7 @@ struct Copier {
     copies: HashMap<usize, Value>,
     waiting: Vec<Part>,
     size: usize,
+    handles: Vec<Arc<crate::lang::handle::Handle>>,
 }
 
 impl Copier {
@@ -53,6 +60,10 @@ impl Copier {
             Value::Object(object) if object.read().unwrap().locked => return value.clone(),
             Value::Object(object) => Arc::as_ptr(object) as usize,
             Value::Function(function) => Arc::as_ptr(function) as usize,
+            Value::Handle(handle) => {
+                self.handles.push(Arc::clone(handle));
+                return value.clone();
+            }
             _ => return value.clone(),
         };
         if let Some(copy) = self.copies.get(&address) {

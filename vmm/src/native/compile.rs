@@ -246,7 +246,12 @@ fn define(
     context: &mut Function,
     stops: &mut Stops,
 ) -> Result<(), Unsupported> {
-    module.define_function(id, context).map_err(|e| format!("can't be compiled: {}", e))?;
+    module.define_function(id, context).map_err(|e| match e {
+        cranelift_module::ModuleError::Compilation(cranelift_codegen::CodegenError::Verifier(errors)) => {
+            format!("can't be compiled: {}", errors)
+        }
+        e => format!("can't be compiled: {}", e),
+    })?;
     let code = context.compiled_code().ok_or("can't be compiled")?;
     let frame = code.buffer.frame_layout().map(|layout| layout.frame_to_fp_offset as usize);
     // The stack check at a function's start relies on this limit.
@@ -292,6 +297,10 @@ fn build(
             function_names: bytecode.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect(),
             callable: vec![false; bytecode.functions.len()],
             empty: Static(Box::new([header(ARRAY, 0), 0, no_items.address()])),
+            shared_shapes: {
+                let layouts = bytecode.layouts.as_deref().unwrap_or_default();
+                (0..layouts.len()).map(|id| crate::lang::shared::SharedShape::new(layouts, id as u32).ok()).collect()
+            },
             ..Runtime::default()
         },
         statics: vec![no_items],

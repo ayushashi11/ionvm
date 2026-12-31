@@ -80,7 +80,7 @@ The IonVM runtime is designed around a multi-worker concurrent actor model:
   `Opcode::Ret` dynamically inspects the register's discriminant tag (`tag 0 = Int`, `tag 1 = Float`, `tag 2 = Bool`, `tag 6 = Nil`) and copies both tag and 64-bit payload directly into the caller's `out_res` buffer, allowing math stubs to return arbitrary numeric values or sentinel codes (`-1`).
 
 ### 2.3 Native Code (`vmm/src/native/`)
-`ionvm --native` compiles functions with Cranelift when a program loads: numbers, text, arrays, structs, enums, records, closures, `match` and calls. The file must have types. Native code runs `spawn`, `send` and `receive` itself: a message is copied out of the process's heap, and a process that waits for one gives up its worker until it comes. A function stays in the interpreter if it looks up a method on a value of unknown type, uses a type as a value, sets a method on one object, or calls a function that stays behind and takes or returns something other than numbers, bools, nil, text or shared arrays. Native code calls the other functions that stay behind through the VM: the call waits while the interpreter runs the function, which may itself send, receive or call native code, and then goes on with the result. `ionvm --native-info` lists those functions, with the reason. This engine is meant to replace the JIT above, and it can't be combined with `--jit`.
+`ionvm --native` compiles functions with Cranelift when a program loads: numbers, text, arrays, structs, enums, records, closures, `match` and calls. The file must have types. Native code runs `spawn`, `send` and `receive` itself: a message is copied out of the process's heap, and a process that waits for one gives up its worker until it comes. A method call on a value whose type is only known at run time checks the type and calls that type's method. A function stays in the interpreter if it uses a type as a value, sets a method on one object, or calls a function that stays behind and takes or returns something other than numbers, bools, nil, text or shared arrays. Native code calls the other functions that stay behind through the VM: the call waits while the interpreter runs the function, which may itself send, receive or call native code, and then goes on with the result. `ionvm --native-info` lists those functions, with the reason. This engine is meant to replace the JIT above, and it can't be combined with `--jit`.
 
 - **Stacks:** a native call runs on its own 8 MB stack of address space, taken when the call first runs. Only the pages it touches use memory. Every function checks the limit before it does anything else, so recursion that is too deep ends its process and nothing more. There is no guard page: Linux limits the number of mappings, and 100,000 processes would go over it. The compiler refuses a function whose frame is over 16 KB, which is what makes the check sufficient.
 - **Turns:** each call and each jump back costs one reduction, and so does copying in the collector. After 2,000, the code switches back to the worker's stack and the scheduler takes over. The process can go on later on another worker.
@@ -179,9 +179,9 @@ IonVM features a multi-tiered Foreign Function Interface (FFI) supporting high-p
 ├─────────────────────────────────┤         ├─────────────────────────────────┤
 │ • Trait: FfiFunction            │         │ • Trait: RawFfiFunction         │
 │ • Subtrait of RawFfiFunction    │         │ • Exact 9-slot C++ vtable match │
-│ • Native #[coroutine] closure   │         │ • IonCValue tagged union (16B)  │
-│ • Zero-overhead state machine   │         │ • Dedicated C fiber stack       │
-│ • 0 assembly / 0 OS fibers      │         │ • Assembly switch_context       │
+│ • Native #[coroutine] closure   │         │ • Plugin ABI 2 (ion_c_abi.h)    │
+│ • Zero-overhead state machine   │         │ • Typed, checked arguments      │
+│ • 0 assembly / 0 OS fibers      │         │ • Handles for resources         │
 └─────────────────────────────────┘         └─────────────────────────────────┘
 ```
 
@@ -195,11 +195,12 @@ Unlike foreign C functions that require stack manipulation, native Rust generato
 - On invocation, the closure compiles to a compiler-generated heap/stack state machine.
 - Each `yield` produces an `FfiResult`, and `resume` drives the state machine forward with zero assembly and zero OS fiber overhead.
 
-### 5.3 Foreign Language C-ABI Plugin Architecture (`IonCFunction`)
-For compiled languages like C, C++, Fortran, and Pascal:
-- Plugins export `IONVM_PLUGIN_MAGIC = 0x494F4E56` and `ionvm_plugin_init`.
-- Arguments and return values are marshaled via `IonCValue` (16-byte tagged union).
-- **C Fibers (`vmm/src/builtin/native/fiber.rs`)**: Because native C functions do not have compiler-generated state machines, yielding back to the VM (`ion_c_yield`) is supported via lightweight fiber stacks. The VM saves/restores callee-saved registers (`switch_context`) and dispatches the callback in the VM before switching back into the C execution context.
+### 5.3 Plugins
+Native libraries are not in the `FfiRegistry`: they define functions through plugin ABI 2
+(`include/ion_c_abi.h`) or, for Rust, with the VM's own values. The executor calls them before the
+built-in functions. Arguments and results are checked against the types the plugin declared, and
+files, sockets and other resources are handles checked against a table on every use. See
+[PLUGINS.md](PLUGINS.md).
 
 ### 5.4 Cooperative VM FFI Return Handling (`FfiReturn`)
 When an FFI function returns:
@@ -225,7 +226,7 @@ When an FFI function returns:
 - `vmm/src/vm/simd.rs`: Hardware SIMD and AVX-512 accelerated numerical kernels.
 - `vmm/src/jit/llvm_translator.rs`: LLVM IR code generator and JIT compilation engine.
 - `vmm/src/jit/translator.rs`: JIT eligibility verifier and compilation interface.
-- `vmm/src/builtin/native/`: Polyglot C-ABI plugins, assembly fiber switching, and dynamic shared library loader.
+- `vmm/src/builtin/native/`: plugins: the C ABI, Rust plugins and the loader. `vmm/src/lang/handle.rs`: the handle table.
 - `vm-ffi/`: Foreign Function Interface, Rust coroutine generators, and modular standard library bridge.
 - `include/ion_c_abi.h`: Standard C/C++ header for native IonVM plugin development.
 - `docs/SAFETY.md`: Complete audit of all `unsafe` blocks, invariants, failure modes, and mitigations.

@@ -79,6 +79,8 @@ pub(super) struct Runtime {
     pub callable: Vec<bool>,
     /// An array without items, for a closure that captured nothing.
     pub empty: Static,
+    /// The shape of each struct type that can be shared, by layout id.
+    pub shared_shapes: Vec<Option<Arc<crate::lang::shared::SharedShape>>>,
 }
 
 /// Objects laid out as they will be in a heap, for an address that isn't known yet.
@@ -131,8 +133,15 @@ impl Builder<'_> {
             Value::Object(object) => Arc::as_ptr(object) as usize,
             Value::Function(function) => Arc::as_ptr(function) as usize,
             Value::String(text) => return Some(self.text(text)),
-            Value::SharedInts(shared) => return Some(self.shared(SHARED_INTS, shared)),
-            Value::SharedFloats(shared) => return Some(self.shared(SHARED_FLOATS, shared)),
+            Value::SharedInts(shared) => return Some(self.shared(header(SHARED_INTS, 0), shared)),
+            Value::SharedFloats(shared) => return Some(self.shared(header(SHARED_FLOATS, 0), shared)),
+            Value::SharedBools(shared) => return Some(self.shared(header(SHARED_BOOLS, 0), shared)),
+            Value::SharedStruct(view) => {
+                let place = self.room(header(SHARED_STRUCT, view.shape.layout.id), SHARED_STRUCT_SIZE);
+                self.image.words[place + 3] = view.at as u64;
+                self.image.shared.push((place, view.block.clone()));
+                return Some(place);
+            }
             _ => return None,
         };
         if let Some(place) = self.places.get(&address) {
@@ -195,8 +204,8 @@ impl Builder<'_> {
         place
     }
 
-    fn shared(&mut self, kind: u64, shared: &Shared) -> usize {
-        let place = self.room(header(kind, 0), SHARED_SIZE);
+    fn shared(&mut self, header: u64, shared: &Shared) -> usize {
+        let place = self.room(header, SHARED_SIZE);
         self.image.shared.push((place, shared.clone()));
         place
     }
@@ -504,6 +513,11 @@ impl Machine<'_> {
                 FLOAT_ARRAY => "[float]",
                 SHARED_INTS => "shared [int]",
                 SHARED_FLOATS => "shared [float]",
+                SHARED_BOOLS => "shared [bool]",
+                SHARED_STRUCT => {
+                    let layout = id(unsafe { *value.address().unwrap() });
+                    return format!("shared {}", self.runtime.shapes.layout(layout).name);
+                }
                 FUNCTION => "function",
                 RECORD => "record",
                 _ => &shapes[id(unsafe { *value.address().unwrap() }) as usize].layout.name,
@@ -588,15 +602,23 @@ impl Exporter<'_> {
                     let items = std::slice::from_raw_parts(items_at(object).cast::<f64>(), length());
                     Value::FloatArray(Arc::new(RwLock::new(items.to_vec())))
                 }
-                SHARED_INTS | SHARED_FLOATS => {
+                kind if is_shared(kind) => {
                     let mine = Shared::from_raw(length() as *const _, *object.add(2) as usize);
                     let shared = mine.clone();
                     // The object in the heap keeps its hold.
                     let _ = mine.into_raw();
-                    return if kind(*object) == SHARED_INTS {
-                        Value::SharedInts(shared)
-                    } else {
-                        Value::SharedFloats(shared)
+                    return match kind {
+                        SHARED_INTS => Value::SharedInts(shared),
+                        SHARED_FLOATS => Value::SharedFloats(shared),
+                        SHARED_BOOLS => Value::SharedBools(shared),
+                        _ => match self.runtime.shared_shapes.get(id(*object) as usize) {
+                            Some(Some(shape)) => Value::SharedStruct(crate::lang::shared::SharedView {
+                                block: shared,
+                                at: *object.add(3) as usize,
+                                shape: shape.clone(),
+                            }),
+                            _ => broken(*object),
+                        },
                     };
                 }
                 ARRAY => Value::Array(Arc::new(RwLock::new(Vec::with_capacity(length())))),

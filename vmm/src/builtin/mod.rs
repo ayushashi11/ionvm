@@ -35,6 +35,7 @@ pub fn call_native_with_bytecode(
                 Value::SharedFloats(items) if index < items.len() => {
                     Some(Value::Float(f64::from_bits(items.load(index))))
                 }
+                Value::SharedBools(items) if index < items.len() => Some(Value::Bool(items.load(index) != 0)),
                 _ => None,
             });
             return Some(make_option(bytecode, value));
@@ -81,7 +82,9 @@ pub fn call_native_with_bytecode(
                     Value::Array(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
                     Value::IntArray(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
                     Value::FloatArray(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
-                    Value::SharedInts(items) | Value::SharedFloats(items) => Some(Value::Int(items.len() as i64)),
+                    Value::SharedInts(items) | Value::SharedFloats(items) | Value::SharedBools(items) => {
+                        Some(Value::Int(items.len() as i64))
+                    }
                     Value::String(s) => Some(Value::Int(s.len() as i64)),
                     _ => None,
                 }

@@ -242,10 +242,28 @@ impl Machine<'_> {
                     Any::object(record)
                 }
                 Help::Share => {
-                    let item = if extra == 0 { Ty::Int } else { Ty::Float };
-                    let shared = crate::builtin::arrays::share(&self.export(first), &item)?;
+                    let value = self.export(first);
+                    let shared = match (extra, &value) {
+                        (0, _) => crate::builtin::arrays::share(&value, &Ty::Int)?,
+                        (1, _) => crate::builtin::arrays::share(&value, &Ty::Float)?,
+                        (2, _) => crate::builtin::arrays::share(&value, &Ty::Bool)?,
+                        (_, Value::Object(_)) => {
+                            let layouts = self.bytecode.layouts.as_deref().unwrap_or_default();
+                            crate::builtin::arrays::share_struct(&value, layouts)?
+                        }
+                        _ => return Err(format!("{} can't be shared", self.describe(first))),
+                    };
                     self.import(&shared).unwrap_or(Err(String::new()))?
                 }
+                // A field of a shared struct is found by its name, which the VM's own form does.
+                Help::SharedAdd | Help::SwapIf if first.kind() == SHARED_STRUCT => {
+                    let name = if help == Help::SharedAdd { "shared_add" } else { "shared_swap_if" };
+                    let args: Vec<Value> = (0..self.count()).map(|i| self.export(self.arg_at(i))).collect();
+                    let result = crate::builtin::arrays::method(name, &args).unwrap_or(Ok(Value::Nil))?;
+                    drop(args);
+                    self.import(&result).unwrap_or_else(|| Err(format!("'{}' gave a value that native code can't hold", name)))?
+                }
+                Help::SharedAdd if first.kind() == SHARED_BOOLS => return Err("bools can't be added to".to_string()),
                 Help::SharedAdd => {
                     let (index, n) = (self.arg(1), self.arg(2));
                     let place = self.place(index, length_of(first).unwrap_or(0))?;
@@ -334,7 +352,8 @@ impl Machine<'_> {
                 ARRAY => format!("[Array len={}]", length()),
                 INT_ARRAY => format!("[IntArray len={}]", length()),
                 FLOAT_ARRAY => format!("[FloatArray len={}]", length()),
-                SHARED_INTS | SHARED_FLOATS => format!("[Shared len={}]", length_of(value).unwrap_or(0)),
+                SHARED_INTS | SHARED_FLOATS | SHARED_BOOLS => format!("[Shared len={}]", length_of(value).unwrap_or(0)),
+                SHARED_STRUCT => self.export(value).to_str(),
                 FUNCTION => format!("[Function {}]", self.bytecode.functions[length() as usize].name),
                 _ => "[Object]".to_string(),
             }
@@ -379,6 +398,7 @@ impl Machine<'_> {
         let (tag, name) = match kind(unsafe { *array }) {
             INT_ARRAY | SHARED_INTS => (INT, "int"),
             FLOAT_ARRAY | SHARED_FLOATS => (FLOAT, "float"),
+            SHARED_BOOLS => (BOOL, "bool"),
             _ => return Ok(()),
         };
         if item.tag == tag { Ok(()) } else { Err(wrong_item(name, &self.describe(item))) }
@@ -483,6 +503,14 @@ impl Machine<'_> {
                         .map(Some)
                 }
                 RECORD => Ok(field_of(object, name).map(|slot| any_at(slot))),
+                // Through the VM's own form: a struct inside is a new view of the block.
+                SHARED_STRUCT => match self.export(value) {
+                    Value::SharedStruct(view) => match view.get(name) {
+                        Some(field) => self.import(&field).unwrap_or(Err(String::new())).map(Some),
+                        None => Ok(None),
+                    },
+                    _ => Ok(None),
+                },
                 _ if name == "length" => Ok(match kind(*object) {
                     TEXT => Some(Any { tag: INT, payload: *object.add(1) }),
                     _ => length_of(value).map(|length| Any::int(length as i64)),
@@ -512,6 +540,11 @@ impl Machine<'_> {
                             let refused = shape.layout.check_write(name, &self.export(value));
                             return refused.and(Err(format!("can't change '{}'", name)));
                         }
+                    }
+                }
+                SHARED_STRUCT => {
+                    if let Value::SharedStruct(view) = self.export(target) {
+                        view.set(name, &self.export(value))?;
                     }
                 }
                 RECORD => {
@@ -565,7 +598,12 @@ impl Machine<'_> {
                 }
                 let length = *l.add(1);
                 match kind(*l) {
-                    SHARED_INTS | SHARED_FLOATS if length == *r.add(1) => {}
+                    // The same block: the VM's `==` asks whether they are the same shared value.
+                    kind if is_shared(kind) => {
+                        if length != *r.add(1) || (kind == SHARED_STRUCT && *l.add(3) != *r.add(3)) {
+                            return false;
+                        }
+                    }
                     TEXT if text_at(l) == text_at(r) => {}
                     INT_ARRAY | FLOAT_ARRAY | ARRAY if length == *r.add(1) => {
                         let (l_items, r_items) = (items_at(l), items_at(r));
@@ -607,7 +645,7 @@ unsafe fn length_of(array: Any) -> Option<usize> {
     unsafe {
         match array.kind() {
             ARRAY | INT_ARRAY | FLOAT_ARRAY => Some(*array.address()?.add(1) as usize),
-            SHARED_INTS | SHARED_FLOATS => Some(*array.address()?.add(2) as usize),
+            SHARED_INTS | SHARED_FLOATS | SHARED_BOOLS => Some(*array.address()?.add(2) as usize),
             _ => None,
         }
     }
@@ -621,6 +659,7 @@ unsafe fn item_at(array: *const u64, place: usize) -> Any {
             INT_ARRAY => Any { tag: INT, payload: *items_at(array).add(place) },
             FLOAT_ARRAY => Any { tag: FLOAT, payload: *items_at(array).add(place) },
             SHARED_INTS => Any { tag: INT, payload: shared_item(array, place).load(SeqCst) },
+            SHARED_BOOLS => Any::bool(shared_item(array, place).load(SeqCst) != 0),
             _ => Any { tag: FLOAT, payload: shared_item(array, place).load(SeqCst) },
         }
     }
