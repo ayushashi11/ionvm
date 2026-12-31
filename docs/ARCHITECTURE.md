@@ -78,7 +78,15 @@ The IonVM runtime is designed around a multi-worker concurrent actor model:
 - **Type-Preserving Return Handling:**
   `Opcode::Ret` dynamically inspects the register's discriminant tag (`tag 0 = Int`, `tag 1 = Float`, `tag 2 = Bool`, `tag 6 = Nil`) and copies both tag and 64-bit payload directly into the caller's `out_res` buffer, allowing math stubs to return arbitrary numeric values or sentinel codes (`-1`).
 
-### 2.3 Decoupled Mathematical Stub Pattern (Actor-JIT Bridge)
+### 2.3 Native Code for Numbers (`vmm/src/native/`)
+`ionvm --native` compiles functions that only use numbers, booleans and nil, and only call each other, with Cranelift when a program loads. Everything else stays in the interpreter. The file must have types. `ionvm --native-info` lists the functions that stay behind, with the reason. This is the first part of the engine that is meant to replace the JIT above, and it can't be combined with `--jit`.
+
+- **Stacks:** a native call runs on its own 8 MB stack of address space, taken when the call first runs. Only the pages it touches use memory. Every function checks the limit before it does anything else, so recursion that is too deep ends its process and nothing more. There is no guard page: Linux limits the number of mappings, and 100,000 processes would go over it. The compiler refuses a function whose frame is over 16 KB, which is what makes the check sufficient.
+- **Turns:** each call and each jump back costs one reduction. After 2,000, the code switches back to the worker's stack and the scheduler takes over. The process can go on later on another worker.
+- **Boundary:** only integers, floats, booleans and nil cross between the interpreter and native code. No Rust code runs on a native stack.
+- **Same answers:** `tests/native_tests.rs` runs random programs on both engines and compares results and errors. `RUNS=10000 SEED=1` picks how many and which.
+
+### 2.4 Decoupled Mathematical Stub Pattern (Actor-JIT Bridge)
 Worker functions often coordinate actor concurrency (`Send`, `Receive`, `Spawn`) alongside heavy numerical computation. Because actor primitives involve VM runtime side-effects, the function as a whole is ineligible for LLVM JIT compilation.
 
 The runtime solves this via the **Math Stub Pattern**:

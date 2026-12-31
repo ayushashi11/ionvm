@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 use crate::lang::types::Value;
+use crate::native::{Activation, Stack};
 use crate::vm::frame::Frame;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,11 +36,15 @@ pub enum ProcessState {
     Terminated,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Process {
     pub id: usize,
     pub mailbox: VecDeque<Value>,
     pub frame_stack: Vec<Frame>,
+    /// A native call in progress. It sits above every frame in `frame_stack`.
+    pub native: Option<Activation>,
+    /// The stack of the last native call, kept until the turn ends in case there is another call.
+    pub(crate) spare_stack: Option<Stack>,
     pub state: ProcessState,
     pub reductions: usize,
     pub entrypoint_return: Option<Value>,
@@ -51,6 +56,8 @@ impl Process {
             id,
             mailbox: VecDeque::new(),
             frame_stack: Vec::new(),
+            native: None,
+            spare_stack: None,
             state: ProcessState::Running,
             reductions,
             entrypoint_return: None,
