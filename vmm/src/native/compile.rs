@@ -246,7 +246,12 @@ fn define(
     context: &mut Function,
     stops: &mut Stops,
 ) -> Result<(), Unsupported> {
-    module.define_function(id, context).map_err(|e| format!("can't be compiled: {}", e))?;
+    module.define_function(id, context).map_err(|e| match e {
+        cranelift_module::ModuleError::Compilation(cranelift_codegen::CodegenError::Verifier(errors)) => {
+            format!("can't be compiled: {}", errors)
+        }
+        e => format!("can't be compiled: {}", e),
+    })?;
     let code = context.compiled_code().ok_or("can't be compiled")?;
     let frame = code.buffer.frame_layout().map(|layout| layout.frame_to_fp_offset as usize);
     // The stack check at a function's start relies on this limit.
