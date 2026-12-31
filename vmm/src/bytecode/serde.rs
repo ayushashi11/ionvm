@@ -27,7 +27,7 @@ pub enum SerError {
 const MAGIC: [u8; 8] = *b"IonVMbc\0";
 /// The version of the typed format. Raise it when the format or the meaning of an instruction
 /// changes.
-pub const FORMAT_VERSION: u64 = 2;
+pub const FORMAT_VERSION: u64 = 3;
 
 /// Most items to make room for before reading any, so a damaged count can't use up the memory.
 const MAX_RESERVE: usize = 1024;

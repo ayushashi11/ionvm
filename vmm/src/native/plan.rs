@@ -307,6 +307,21 @@ impl<'a> Facts<'a> {
                     None => {}
                 }
             }
+            SetProp => {
+                let OperandType::Property(name) = &ops[1] else {
+                    return Err("has a bad property access".to_string());
+                };
+                let is_field = match self.operand_type(plan, &ops[0]) {
+                    Ty::Named(id) => self.bytecode.layouts.as_ref().is_some_and(|layouts| {
+                        layouts[id as usize].field(name).is_some()
+                    }),
+                    _ => false,
+                };
+                // Native objects have no room for a method of their own.
+                if !is_field && self.methods.contains(name) {
+                    return Err(format!("sets '{}', which is the name of a method", name));
+                }
+            }
             Call => match &ops[0] {
                 OperandType::Function(name) => {
                     let index = self.indices[name.as_str()];

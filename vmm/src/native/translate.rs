@@ -1071,13 +1071,10 @@ impl<'a, 'b> Translator<'a, 'b> {
             }
             Share => {
                 let array = self.value(&ops[0])?;
-                let ty = match &array {
-                    Val::Ref(_, Ty::IntArray) => Ty::SharedInts,
-                    Val::Ref(_, Ty::FloatArray) => Ty::SharedFloats,
-                    _ => return Err("shares something that isn't an array of numbers".to_string()),
-                };
-                let shared = self.ask(Help::Share, 0, &[array], &ty);
-                self.write(&ops[1], shared)?;
+                let is_float = ops[1] == OperandType::Type(Ty::Float);
+                let ty = if is_float { Ty::SharedFloats } else { Ty::SharedInts };
+                let shared = self.ask(Help::Share, is_float as u32, &[array], &ty);
+                self.write(&ops[2], shared)?;
             }
             fast => {
                 let Some(general) = general_form(fast) else {

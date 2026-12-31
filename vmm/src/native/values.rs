@@ -271,6 +271,11 @@ impl Builder<'_> {
                     Some(layout) => {
                         let runtime = self.runtime;
                         let shape = &runtime.shapes.shapes[id(self.image.words[place]) as usize];
+                        let is_other = |name: &String| !name.starts_with('@') && layout.field(name).is_none();
+                        if object.properties.keys().any(is_other) {
+                            // It has its own version of a method.
+                            return None;
+                        }
                         for (i, slot) in shape.slots.iter().enumerate() {
                             let value = match &layout.kind {
                                 LayoutKind::Struct(fields) => object.properties.get(&fields[i].0)?,

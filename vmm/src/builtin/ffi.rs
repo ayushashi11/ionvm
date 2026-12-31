@@ -322,16 +322,42 @@ pub fn call_ffi_with_bytecode(
     FFI_REGISTRY.with(|reg_cell| {
         sync_if_needed(reg_cell);
         let registry = reg_cell.borrow();
+        let mut candidates = ffi_name_candidates(name);
+        candidates.retain(|name| registry.get_function_info(name).is_some());
+        let mut room = MAX_FFI_ITEMS;
+        if candidates.is_empty() || !args.iter().all(|arg| fits_ffi(arg, MAX_FFI_DEPTH, &mut room)) {
+            return None;
+        }
         let ffi_args: Vec<FfiValue> = args.iter().map(|v| v.to_ffi()).collect();
         let mut ctx = VmFfiContext::new(Some(bytecode));
 
-        for candidate in ffi_name_candidates(name) {
+        for candidate in candidates {
             if let Ok(result) = registry.call(&mut ctx, &candidate, ffi_args.clone()) {
                 return handle_ffi_return(result, &ctx);
             }
         }
         None
     })
+}
+
+const MAX_FFI_DEPTH: usize = 1000;
+const MAX_FFI_ITEMS: usize = 100_000_000;
+
+/// Can this value be written out as a tree? One that contains itself has no end.
+fn fits_ffi(value: &Value, depth: usize, room: &mut usize) -> bool {
+    if depth == 0 || *room == 0 {
+        return false;
+    }
+    *room -= 1;
+    match value {
+        Value::Array(items) => items.read().unwrap().iter().all(|item| fits_ffi(item, depth - 1, room)),
+        Value::Object(object) => {
+            let object = object.read().unwrap();
+            let indexed = object.indexed.iter().flatten();
+            object.properties.values().chain(indexed).all(|property| fits_ffi(&property.value, depth - 1, room))
+        }
+        _ => true,
+    }
 }
 
 fn ffi_name_candidates(name: &str) -> Vec<String> {

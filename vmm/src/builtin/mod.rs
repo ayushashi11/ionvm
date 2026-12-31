@@ -31,6 +31,10 @@ pub fn call_native_with_bytecode(
                 Value::FloatArray(array) => {
                     array.read().ok()?.get(index).copied().map(Value::Float)
                 }
+                Value::SharedInts(items) if index < items.len() => Some(Value::Int(items.load(index) as i64)),
+                Value::SharedFloats(items) if index < items.len() => {
+                    Some(Value::Float(f64::from_bits(items.load(index))))
+                }
                 _ => None,
             });
             return Some(make_option(bytecode, value));

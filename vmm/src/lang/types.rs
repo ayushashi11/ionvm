@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use crate::bytecode::instruction::Instruction;
 use crate::bytecode::types::{FnTypes, Layout, LayoutKind};
@@ -231,6 +231,33 @@ pub enum Value {
 }
 
 
+type Items = Arc<RwLock<Vec<Value>>>;
+
+/// Do two arrays hold equal items? Pairs that were already met count as equal, so this also ends for
+/// an array that contains itself. Nested arrays wait in a list, so depth can't overflow the stack.
+fn equal_items(left: &Items, right: &Items) -> bool {
+    let mut met = HashSet::new();
+    let mut waiting = vec![(Arc::clone(left), Arc::clone(right))];
+    while let Some((left, right)) = waiting.pop() {
+        if Arc::ptr_eq(&left, &right) || !met.insert((Arc::as_ptr(&left) as usize, Arc::as_ptr(&right) as usize)) {
+            continue;
+        }
+        let (left, right) = (left.read().unwrap(), right.read().unwrap());
+        let same = left.len() == right.len()
+            && left.iter().zip(right.iter()).all(|pair| match pair {
+                (Value::Array(left), Value::Array(right)) => {
+                    waiting.push((Arc::clone(left), Arc::clone(right)));
+                    true
+                }
+                (left, right) => left.eql(right),
+            });
+        if !same {
+            return false;
+        }
+    }
+    true
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         self.eql(other)
@@ -246,7 +273,7 @@ impl Value {
             (Value::String(a), Value::String(b)) => crate::vm::simd::simd_str_eq(a, b),
             (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
             (Value::Function(a), Value::Function(b)) => Arc::ptr_eq(a, b),
-            (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b) || *a.read().unwrap() == *b.read().unwrap(),
+            (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b) || equal_items(a, b),
             (Value::IntArray(a), Value::IntArray(b)) => Arc::ptr_eq(a, b) || *a.read().unwrap() == *b.read().unwrap(),
             (Value::FloatArray(a), Value::FloatArray(b)) => Arc::ptr_eq(a, b) || *a.read().unwrap() == *b.read().unwrap(),
             (Value::V4Int(a), Value::V4Int(b)) => a == b,

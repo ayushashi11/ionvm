@@ -68,8 +68,11 @@ pub fn resolve_operand(bytecode: &Bytecode, proc: &Process, op: &OperandType) ->
     let frame = proc.frame_stack.last().expect("active frame required");
     match op {
         OperandType::Register(r) => frame.registers.get(*r).cloned().unwrap_or(Value::Nil),
-        // An array literal makes a new array each time.
-        OperandType::Constant(c @ (Value::Array(_) | Value::IntArray(_) | Value::FloatArray(_))) => {
+        // An array literal makes a new array each time. Files without types keep the old rule: there
+        // the constant is one array that everyone sees.
+        OperandType::Constant(c @ (Value::Array(_) | Value::IntArray(_) | Value::FloatArray(_)))
+            if bytecode.layouts.is_some() =>
+        {
             copy_value(c).0
         }
         OperandType::Constant(c) => c.clone(),
@@ -1115,12 +1118,6 @@ fn op_get_prop<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     };
 
     let val = builtin::properties::get_property(&obj_val, &prop_name, false).unwrap_or(Value::Nil);
-    if let Value::Function(ref f) = val {
-        let needs_binding = f.read().unwrap().bound_this.is_none();
-        if needs_binding {
-            f.write().unwrap().bound_this = Some(obj_val.clone());
-        }
-    }
     save_value_to_operand(ctx.process, &dst_op, val);
     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
     become fetch_and_dispatch(ctx);
@@ -5268,8 +5265,11 @@ fn op_share<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     let function = &ctx.bytecode.functions[frame.function_index];
     let inst = &function.instructions[frame.pc];
     let array = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[0]);
-    match builtin::arrays::share(&array) {
-        Ok(shared) => save_value_to_operand(ctx.process, &inst.operands[1], shared),
+    let OperandType::Type(item) = &inst.operands[1] else {
+        return ExecutionResult::Error("share needs the type of the items".to_string());
+    };
+    match builtin::arrays::share(&array, item) {
+        Ok(shared) => save_value_to_operand(ctx.process, &inst.operands[2], shared),
         Err(message) => return ExecutionResult::Error(format!("in '{}': {}", function.name, message)),
     }
     ctx.process.frame_stack.last_mut().unwrap().pc += 1;

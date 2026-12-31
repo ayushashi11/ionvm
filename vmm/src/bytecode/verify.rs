@@ -547,13 +547,14 @@ impl Rule<'_> {
                 Ok(())
             }
             Opcode::Share => {
-                self.count(2)?;
-                let ty = match self.read(0, Ty::Any)? {
-                    Ty::IntArray => Ty::SharedInts,
-                    Ty::FloatArray => Ty::SharedFloats,
-                    other => return Err(format!("only an array of numbers can be shared, not {}", other)),
+                self.count(3)?;
+                self.read(0, Ty::Any)?;
+                let ty = match &self.operands[1] {
+                    OperandType::Type(Ty::Int) => Ty::SharedInts,
+                    OperandType::Type(Ty::Float) => Ty::SharedFloats,
+                    _ => return Err("only int and float items can be shared".to_string()),
                 };
-                self.write(1, ty)
+                self.write(2, ty)
             }
             Opcode::ArrayLen => {
                 self.count(2)?;

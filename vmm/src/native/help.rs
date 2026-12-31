@@ -11,6 +11,7 @@ use super::shape::*;
 use super::values::{Any, Machine, any_at, items_at, slot_at, text_at, text_size};
 use crate::builtin::arrays::{outside, wrong_index, wrong_item};
 use crate::builtin::{arithmetic, call_native_with_bytecode};
+use crate::bytecode::types::Ty;
 use crate::bytecode::opcode::Opcode::{self, *};
 use crate::lang::format::format_value_with_spec;
 use crate::lang::types::Value;
@@ -231,7 +232,8 @@ impl Machine<'_> {
                     Any::object(record)
                 }
                 Help::Share => {
-                    let shared = crate::builtin::arrays::share(&self.export(first))?;
+                    let item = if extra == 0 { Ty::Int } else { Ty::Float };
+                    let shared = crate::builtin::arrays::share(&self.export(first), &item)?;
                     self.import(&shared).unwrap_or(Err(String::new()))?
                 }
                 Help::SharedAdd => {

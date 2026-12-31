@@ -211,8 +211,12 @@ pub(super) fn callable_signature(module: &JITModule, args: usize) -> Signature {
     sig
 }
 
-fn new_module() -> Result<JITModule, String> {
+fn new_module(checking: bool) -> Result<JITModule, String> {
+    let checking = if checking { "true" } else { "false" };
     let flags = [
+        // Cranelift's own checks of its input and of how it assigns registers.
+        ("enable_verifier", checking),
+        ("regalloc_checker", checking),
         ("opt_level", "speed"),
         // Needed to learn the size of each frame, and to go through a stopped stack.
         ("preserve_frame_pointers", "true"),
@@ -259,7 +263,7 @@ fn build(
 ) -> Result<Built, String> {
     let bytecode = facts.bytecode;
     // Freed on every way out.
-    let mut code = Code(Some(new_module()?));
+    let mut code = Code(Some(new_module(checking)?));
     let module = code.0.as_mut().unwrap();
     let mut callables: Box<[Callable]> = bytecode
         .functions

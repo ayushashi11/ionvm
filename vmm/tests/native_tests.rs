@@ -268,7 +268,9 @@ fn a_dropped_vm_frees_calls_that_stopped_halfway() {
 
 #[test]
 fn an_interpreted_function_can_call_a_native_one() {
+    // Sending is what keeps `main` in the interpreter.
     let code = vec![
+        op(Opcode::Send, vec![OperandType::SelfProc, int(1)]),
         op(Opcode::LoadConst, vec![c(Value::String("text".to_string())), r(1)]),
         call("count", vec![int(10_000)], 0),
         op(Opcode::BuildString, vec![r(0), r(1), r(1)]),
@@ -367,7 +369,7 @@ impl Writer<'_> {
                 let (left, right) = (self.random.scalar(), self.random.scalar());
                 let result = match (&left, &right, opcode) {
                     (Ty::Int, Ty::Int, _) => Ty::Int,
-                    (Ty::Float, Ty::Float, Rem) => return,
+                    (Ty::Float, Ty::Float, Rem) => Ty::Any,
                     (Ty::Float | Ty::Int, Ty::Float | Ty::Int, _) if opcode != Rem => Ty::Float,
                     _ => Ty::Any,
                 };

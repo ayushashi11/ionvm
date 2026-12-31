@@ -1,6 +1,6 @@
 //! Reading and writing array items. Everything here can fail, and a failure ends the process.
 
-use crate::bytecode::types::describe;
+use crate::bytecode::types::{describe, Ty};
 use crate::lang::shared::Shared;
 use crate::lang::types::Value;
 
@@ -160,10 +160,22 @@ fn swap_if(array: &Value, index: &Value, expected: &Value, new: &Value) -> Resul
 }
 
 /// Copy an array of numbers into a new shared one.
-pub fn share(array: &Value) -> Result<Value, String> {
-    match array {
-        Value::IntArray(items) => Ok(Value::SharedInts(Shared::from_ints(&items.read().unwrap()))),
-        Value::FloatArray(items) => Ok(Value::SharedFloats(Shared::from_floats(&items.read().unwrap()))),
-        other => Err(format!("only an array of numbers can be shared, not {}", describe(other))),
+///
+/// A general array will do too, if all its items have the type.
+pub fn share(array: &Value, item: &Ty) -> Result<Value, String> {
+    match (array, item) {
+        (Value::IntArray(items), Ty::Int) => Ok(Value::SharedInts(Shared::from_ints(&items.read().unwrap()))),
+        (Value::FloatArray(items), Ty::Float) => {
+            Ok(Value::SharedFloats(Shared::from_floats(&items.read().unwrap())))
+        }
+        (Value::Array(items), Ty::Int) => {
+            let items: Result<Vec<_>, _> = items.read().unwrap().iter().map(int).collect();
+            Ok(Value::SharedInts(Shared::from_ints(&items?)))
+        }
+        (Value::Array(items), Ty::Float) => {
+            let items: Result<Vec<_>, _> = items.read().unwrap().iter().map(float).collect();
+            Ok(Value::SharedFloats(Shared::from_floats(&items?)))
+        }
+        (other, item) => Err(format!("{} can't be shared as an array of {}", describe(other), item)),
     }
 }
