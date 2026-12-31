@@ -291,6 +291,28 @@ fn arrays_grow_by_push_only_with_items_that_fit() {
 }
 
 #[test]
+fn arithmetic_on_arrays_of_numbers_goes_item_by_item() {
+    let run = |opcode, left: Value, right: Value| {
+        let code = vec![
+            // One place where the types are known before, and one where they aren't.
+            op(opcode, vec![c(left.clone()), c(right.clone()), R(0)]),
+            set(c(left), 1),
+            set(c(right), 2),
+            op(opcode, vec![R(1), R(2), R(1)]),
+            op(Opcode::Eq, vec![R(0), R(1), R(3)]),
+            op(Opcode::JumpTrue, vec![R(3), Offset(2)]),
+            op(Opcode::Trap, vec![text("the results differ")]),
+        ];
+        shown(vec![main_fn(&[Ty::Any, Ty::Any, Ty::Any, Ty::Bool], code, 0)])
+    };
+    let shown = |value: Value| Ok(show(&value));
+    assert_eq!(run(Opcode::Add, ints(&[1, 2, 3]), ints(&[10, 20])), shown(ints(&[11, 22])));
+    assert_eq!(run(Opcode::Mul, ints(&[1, 2]), Value::Int(3)), shown(ints(&[3, 6])));
+    assert_eq!(run(Opcode::Div, ints(&[i64::MIN, 9]), Value::Int(-1)), shown(ints(&[i64::MIN, -9])));
+    assert_eq!(run(Opcode::Div, floats(&[1.0, 2.0]), floats(&[2.0, 2.0])), shown(floats(&[0.5, 1.0])));
+}
+
+#[test]
 fn a_cycle_survives_collections_and_can_be_compared() {
     // a = [a, 1], b = [b, 1], [a == b, a]
     let code = vec![
@@ -673,8 +695,13 @@ impl Writer<'_> {
                 self.add(LoadConst, vec![from, to]);
             }
             4 => {
-                let opcode = self.random.pick(&[Add, Add, Sub, Div]);
-                let (left, right) = (self.some(), self.some());
+                let opcode = self.random.pick(&[Add, Add, Sub, Mul, Div, Rem]);
+                let (mut left, mut right) = (self.some(), self.some());
+                // A text times a number can get too long.
+                if opcode == Mul || self.random.below(3) == 0 {
+                    left = self.reg(&Ty::IntArray);
+                    right = if self.random.below(2) == 0 { int(2) } else { self.reg(&Ty::IntArray) };
+                }
                 let to = self.reg(&Ty::Any);
                 self.add(opcode, vec![left, right, to]);
             }

@@ -1,3 +1,5 @@
+use std::sync::{Arc, RwLock};
+
 use crate::bytecode::opcode::Opcode;
 use crate::lang::types::Value;
 
@@ -13,7 +15,7 @@ pub fn add(left: &Value, right: &Value) -> Option<Value> {
             s.push_str(b);
             Some(Value::String(s))
         }
-        _ => None,
+        _ => items(Opcode::Add, left, right),
     }
 }
 
@@ -23,7 +25,7 @@ pub fn sub(left: &Value, right: &Value) -> Option<Value> {
         (Value::Int(a), Value::Float(b)) => Some(Value::Float(*a as f64 - b)),
         (Value::Float(a), Value::Int(b)) => Some(Value::Float(a - *b as f64)),
         (Value::Float(a), Value::Float(b)) => Some(Value::Float(a - b)),
-        _ => None,
+        _ => items(Opcode::Sub, left, right),
     }
 }
 
@@ -34,10 +36,11 @@ pub fn mul(left: &Value, right: &Value) -> Option<Value> {
         (Value::Float(a), Value::Int(b)) => Some(Value::Float(a * *b as f64)),
         (Value::Float(a), Value::Float(b)) => Some(Value::Float(a * b)),
         (Value::String(s), Value::Int(n)) if *n >= 0 => {
-            let repeated = s.repeat(*n as usize);
-            Some(Value::String(repeated))
+            // More than this can't be allocated.
+            let fits = s.len().checked_mul(*n as usize).is_some_and(|length| length <= u32::MAX as usize);
+            fits.then(|| Value::String(s.repeat(*n as usize)))
         }
-        _ => None,
+        _ => items(Opcode::Mul, left, right),
     }
 }
 
@@ -71,7 +74,7 @@ pub fn div(left: &Value, right: &Value) -> Option<Value> {
                 Some(Value::Float(a / b))
             }
         }
-        _ => None,
+        _ => items(Opcode::Div, left, right),
     }
 }
 
@@ -90,6 +93,49 @@ pub fn rem(left: &Value, right: &Value) -> Option<Value> {
             } else {
                 Some(Value::Float(a % b))
             }
+        }
+        _ => items(Opcode::Rem, left, right),
+    }
+}
+
+/// Arithmetic on arrays of numbers goes item by item, and stops where the shorter one ends. The
+/// optimizer picks the same functions when it knows the types beforehand.
+fn items(opcode: Opcode, left: &Value, right: &Value) -> Option<Value> {
+    use crate::vm::simd;
+    let ints = |items| Some(Value::IntArray(Arc::new(RwLock::new(items))));
+    let floats = |items| Some(Value::FloatArray(Arc::new(RwLock::new(items))));
+    match (left, right) {
+        (Value::IntArray(left), Value::IntArray(right)) => {
+            let (left, right) = (left.read().unwrap().clone(), right.read().unwrap());
+            ints(match opcode {
+                Opcode::Add => simd::simd_vadd_i(&left, &right),
+                Opcode::Sub => simd::simd_vsub_i(&left, &right),
+                Opcode::Mul => simd::simd_vmul_i(&left, &right),
+                Opcode::Div => simd::simd_vdiv_i(&left, &right),
+                Opcode::Rem => simd::simd_vrem_i(&left, &right),
+                _ => return None,
+            })
+        }
+        (Value::IntArray(left), Value::Int(right)) => {
+            let left = left.read().unwrap();
+            ints(match opcode {
+                Opcode::Add => simd::simd_vadd_ic(&left, *right),
+                Opcode::Sub => simd::simd_vsub_ic(&left, *right),
+                Opcode::Mul => simd::simd_vmul_ic(&left, *right),
+                Opcode::Div => simd::simd_vdiv_ic(&left, *right),
+                Opcode::Rem => simd::simd_vrem_ic(&left, *right),
+                _ => return None,
+            })
+        }
+        (Value::FloatArray(left), Value::FloatArray(right)) => {
+            let (left, right) = (left.read().unwrap().clone(), right.read().unwrap());
+            floats(match opcode {
+                Opcode::Add => simd::simd_vadd_f(&left, &right),
+                Opcode::Sub => simd::simd_vsub_f(&left, &right),
+                Opcode::Mul => simd::simd_vmul_f(&left, &right),
+                Opcode::Div => simd::simd_vdiv_f(&left, &right),
+                _ => return None,
+            })
         }
         _ => None,
     }

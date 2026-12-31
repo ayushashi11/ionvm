@@ -377,7 +377,7 @@ pub fn simd_vdiv_ic(a: &[i64], c: i64) -> Vec<i64> {
         return out;
     }
     for i in 0..len {
-        out[i] = a[i] / c;
+        out[i] = a[i].wrapping_div(c);
     }
     out
 }
@@ -389,7 +389,7 @@ pub fn simd_vrem_ic(a: &[i64], c: i64) -> Vec<i64> {
         return out;
     }
     for i in 0..len {
-        out[i] = a[i] % c;
+        out[i] = a[i].wrapping_rem(c);
     }
     out
 }
@@ -398,7 +398,7 @@ pub fn simd_vdiv_i(a: &[i64], b: &[i64]) -> Vec<i64> {
     let len = a.len().min(b.len());
     let mut out = vec![0i64; len];
     for i in 0..len {
-        out[i] = if b[i] == 0 { 0 } else { a[i] / b[i] };
+        out[i] = if b[i] == 0 { 0 } else { a[i].wrapping_div(b[i]) };
     }
     out
 }
@@ -407,7 +407,7 @@ pub fn simd_vrem_i(a: &[i64], b: &[i64]) -> Vec<i64> {
     let len = a.len().min(b.len());
     let mut out = vec![0i64; len];
     for i in 0..len {
-        out[i] = if b[i] == 0 { 0 } else { a[i] % b[i] };
+        out[i] = if b[i] == 0 { 0 } else { a[i].wrapping_rem(b[i]) };
     }
     out
 }

@@ -271,7 +271,10 @@ impl Builder<'_> {
                     Some(layout) => {
                         let runtime = self.runtime;
                         let shape = &runtime.shapes.shapes[id(self.image.words[place]) as usize];
-                        let is_other = |name: &String| !name.starts_with('@') && layout.field(name).is_none();
+                        // An enum also has its payload under '0', '1' and so on.
+                        let is_other = |name: &String| {
+                            !name.starts_with('@') && name.parse::<usize>().is_err() && layout.field(name).is_none()
+                        };
                         if object.properties.keys().any(is_other) {
                             // It has its own version of a method.
                             return None;

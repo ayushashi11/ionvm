@@ -129,7 +129,7 @@ impl Machine<'_> {
                     let (left, right) = (self.light(first), self.light(self.arg_at(1)));
                     match arithmetic::general(BINARY[extra as usize], &left, &right) {
                         Some(Value::String(text)) => self.text(&text)?,
-                        Some(value) => Any::plain(&value).unwrap_or(Any::NIL),
+                        Some(value) => self.import(&value).unwrap_or(Ok(Any::NIL))?,
                         None => return Err("division by zero".to_string()),
                     }
                 }
@@ -303,13 +303,13 @@ impl Machine<'_> {
         Any::object(array)
     }
 
-    /// Plain values and texts as they are. Operators treat everything else alike.
+    /// Plain values, texts and arrays of numbers as they are. Operators treat everything else alike.
     unsafe fn light(&self, value: Any) -> Value {
         if value.tag != REF {
             return self.export(value);
         }
         match unsafe { value.kind() } {
-            TEXT => self.export(value),
+            TEXT | INT_ARRAY | FLOAT_ARRAY => self.export(value),
             _ => Value::Array(Default::default()),
         }
     }
