@@ -15,8 +15,7 @@
   - Cooperative FFI returns (`FfiReturn`: `Value`, `Callback`, `WaitAndCheck`).
 - **`include/` (Native C Headers):**
   - `ion_c_abi.h`: Standard C header for foreign plugins (C, C++, Fortran, Pascal).
-- **`python-ionvm/` (Tooling):** Python library for generating IonPack files and bytecode.
-- **`mesh/` (Compiler):** (Research) Python-based compiler for the `.ion` language.
+- **Compiler:** the Mesh language and its compiler live in the separate `vrka` repository.
 
 ## ⚙️ Core Technical Mandates
 1. **Preemptive Concurrency:** Processes are scheduled via round-robin. Every instruction has a `reduction_cost`. The budget per turn is defined in `IonVM::reduction_budget`.
@@ -30,7 +29,6 @@
 - **Run Sample:** `cargo run --bin ionvm run actors.ionpack`
 - **Test Core VM:** `cargo test -p vmm`
 - **Test FFI & Stdlib:** `cargo test -p vm-ffi`
-- **Test Python:** `cd python-ionvm && pytest`
 - **Debug Trace:** `ionvm --debug run <file>.ionpack`
 
 ## 📚 Key Specifications
