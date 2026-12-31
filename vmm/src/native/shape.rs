@@ -12,7 +12,8 @@
 //! | object | a slot for each field, as its `Shape` says |
 //! | record | number of fields, address of items that hold name, value, name, value... |
 //! | function | index of the function, `this` as an `any` slot, address of the captured values |
-//! | shared ints, shared floats | address of the shared block, length |
+//! | shared ints, shared floats, shared bools | address of the shared block, length |
+//! | shared struct (the id is the layout's) | address of the shared block, its length, first word of the struct |
 
 use crate::bytecode::types::{Layout, LayoutKind, Ty};
 use std::sync::Arc;
@@ -28,6 +29,13 @@ pub(super) const RECORD: u64 = 8;
 pub(super) const FUNCTION: u64 = 9;
 pub(super) const SHARED_INTS: u64 = 10;
 pub(super) const SHARED_FLOATS: u64 = 11;
+pub(super) const SHARED_BOOLS: u64 = 12;
+pub(super) const SHARED_STRUCT: u64 = 13;
+
+/// Is an object of this kind a shared block's holder?
+pub(super) const fn is_shared(kind: u64) -> bool {
+    matches!(kind, SHARED_INTS | SHARED_FLOATS | SHARED_BOOLS | SHARED_STRUCT)
+}
 
 /// Tags of `any` slots.
 pub(super) const NIL: u64 = 0;
@@ -42,6 +50,7 @@ pub(super) const ARRAY_SIZE: usize = 24;
 pub(super) const RECORD_SIZE: usize = 24;
 pub(super) const FUNCTION_SIZE: usize = 40;
 pub(super) const SHARED_SIZE: usize = 24;
+pub(super) const SHARED_STRUCT_SIZE: usize = 32;
 /// What comes before the contents of a text, items or words.
 pub(super) const START: usize = 16;
 
@@ -164,6 +173,11 @@ impl Shapes {
     }
 
     /// The ids of a layout's shapes: one for a struct, one for each variant of an enum.
+    /// The layout of this id.
+    pub fn layout(&self, layout: u32) -> &Arc<Layout> {
+        &self.shapes[self.of_layout(layout).start].layout
+    }
+
     pub fn of_layout(&self, layout: u32) -> std::ops::Range<usize> {
         self.first[layout as usize]..self.first[layout as usize + 1]
     }
@@ -179,6 +193,7 @@ impl Shapes {
 pub(super) fn header_fits(shapes: &Shapes, header: u64, ty: &Ty) -> bool {
     match ty {
         Ty::Named(layout) => kind(header) == OBJECT && shapes.of_layout(*layout).contains(&(id(header) as usize)),
+        Ty::SharedStruct(layout) => header == self::header(SHARED_STRUCT, *layout),
         _ => kind_of(ty) == Some(kind(header)),
     }
 }
@@ -192,6 +207,7 @@ pub(super) fn kind_of(ty: &Ty) -> Option<u64> {
         Ty::FloatArray => FLOAT_ARRAY,
         Ty::SharedInts => SHARED_INTS,
         Ty::SharedFloats => SHARED_FLOATS,
+        Ty::SharedBools => SHARED_BOOLS,
         _ => return None,
     })
 }

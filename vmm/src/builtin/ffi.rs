@@ -47,6 +47,12 @@ impl ToFfiValue for Value {
             Value::SharedFloats(items) => {
                 FfiValue::Array((0..items.len()).map(|i| FfiValue::Float(f64::from_bits(items.load(i)))).collect())
             }
+            Value::SharedBools(items) => {
+                FfiValue::Array((0..items.len()).map(|i| FfiValue::Boolean(items.load(i) != 0)).collect())
+            }
+            Value::SharedStruct(view) => {
+                FfiValue::Object(view.fields().into_iter().map(|(name, value)| (name, value.to_ffi())).collect())
+            }
             Value::V4Int(arr) => FfiValue::Array(arr.iter().map(|&i| FfiValue::Integer(i)).collect()),
             Value::V4Float(arr) => FfiValue::Array(arr.iter().map(|&f| FfiValue::Float(f)).collect()),
             Value::V4Bool(arr) => FfiValue::Array(arr.iter().map(|&b| FfiValue::Boolean(b)).collect()),

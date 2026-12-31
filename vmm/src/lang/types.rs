@@ -230,6 +230,11 @@ pub enum Value {
     SharedFloats(Shared) = 14,
     /// Something outside the VM, such as a plugin's file or socket. See `lang::handle`.
     Handle(Arc<crate::lang::handle::Handle>) = 15,
+    /// Bools that processes share, as words of 0 and 1.
+    SharedBools(Shared) = 16,
+    /// A struct whose fields are numbers, bools and structs of them, shared: one word per number
+    /// or bool, in the layout's order. Also a struct inside one, which shares its block.
+    SharedStruct(crate::lang::shared::SharedView) = 17,
 }
 
 
@@ -282,6 +287,8 @@ impl Value {
             (Value::V4Float(a), Value::V4Float(b)) => a == b,
             (Value::V4Bool(a), Value::V4Bool(b)) => a == b,
             (Value::SharedInts(a), Value::SharedInts(b)) | (Value::SharedFloats(a), Value::SharedFloats(b)) => a.is(b),
+            (Value::SharedBools(a), Value::SharedBools(b))  => a.is(b),
+            (Value::SharedStruct(a), Value::SharedStruct(b)) => a.is(b),
             (Value::Handle(a), Value::Handle(b)) => a.slot == b.slot && a.generation == b.generation,
             (Value::Nil, Value::Nil) => true,
             _ => false,
@@ -305,6 +312,8 @@ impl Value {
             Value::V4Bool(v) => format!("[V4Bool {:?}]", v),
             Value::SharedInts(a) | Value::SharedFloats(a) => format!("[Shared len={}]", a.len()),
             Value::Handle(h) => format!("[Handle {}]", h.slot),
+            Value::SharedBools(a) => format!("[Shared len={}]", a.len()),
+            Value::SharedStruct(view) => format!("[Shared {}]", view.name()),
         }
     }
 }

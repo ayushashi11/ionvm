@@ -368,7 +368,7 @@ pub fn write_value<W: Write>(w: &mut W, val: &Value) -> Result<(), SerError> {
             }
         }
         // Shared memory belongs to a running program.
-        Value::SharedInts(_) | Value::SharedFloats(_) => return Err(SerError::UnsupportedSerialization),
+        Value::SharedInts(_) | Value::SharedFloats(_) | Value::SharedBools(_) | Value::SharedStruct(..) => return Err(SerError::UnsupportedSerialization),
     }
     Ok(())
 }
@@ -881,6 +881,11 @@ pub fn write_type<W: Write>(w: &mut W, ty: &Ty) -> Result<(), SerError> {
         Ty::FloatArray => write_string(w, "float_array"),
         Ty::SharedInts => write_string(w, "shared_ints"),
         Ty::SharedFloats => write_string(w, "shared_floats"),
+        Ty::SharedBools => write_string(w, "shared_bools"),
+        Ty::SharedStruct(id) => {
+            write_string(w, "shared_struct")?;
+            write_u64(w, *id as u64)
+        }
         Ty::Named(id) => {
             write_string(w, "named")?;
             write_u64(w, *id as u64)
@@ -908,6 +913,10 @@ pub fn read_type<R: Read>(r: &mut R) -> Result<Ty, SerError> {
         "float_array" => Ok(Ty::FloatArray),
         "shared_ints" => Ok(Ty::SharedInts),
         "shared_floats" => Ok(Ty::SharedFloats),
+        "shared_bools" => Ok(Ty::SharedBools),
+        "shared_struct" => u32::try_from(read_u64(r)?)
+            .map(Ty::SharedStruct)
+            .map_err(|_| SerError::InvalidTag("type number is too large".to_string())),
         "named" => u32::try_from(read_u64(r)?)
             .map(Ty::Named)
             .map_err(|_| SerError::InvalidTag("type number is too large".to_string())),

@@ -84,6 +84,18 @@ pub fn get_property(val: &Value, key: &str, _is_this: bool) -> Option<Value> {
             "get" => Some(native_bound_func("get", 1, val)),
             _ => None,
         },
+        Value::SharedBools(items) => match key {
+            "length" => Some(Value::Int(items.len() as i64)),
+            "get" => Some(native_bound_func("get", 1, val)),
+            "swap_if" => Some(native_bound_func("shared_swap_if", 3, val)),
+            _ => None,
+        },
+        Value::SharedStruct(view) => match view.get(key) {
+            Some(value) => Some(value),
+            None if key == "add" => Some(native_bound_func("shared_add", 2, val)),
+            None if key == "swap_if" => Some(native_bound_func("shared_swap_if", 3, val)),
+            None => None,
+        },
         Value::SharedInts(items) | Value::SharedFloats(items) => match key {
             "length" => Some(Value::Int(items.len() as i64)),
             "get" => Some(native_bound_func("get", 1, val)),
@@ -105,6 +117,9 @@ pub fn get_property(val: &Value, key: &str, _is_this: bool) -> Option<Value> {
 /// Store a property. Fails if a type object is locked or a typed field can't hold the value.
 /// Storing on anything but an object does nothing.
 pub fn set_property(val: &Value, key: &str, new_val: Value, _is_this: bool) -> Result<(), String> {
+    if let Value::SharedStruct(view) = val {
+        return view.set(key, &new_val);
+    }
     let Value::Object(obj) = val else {
         return Ok(());
     };

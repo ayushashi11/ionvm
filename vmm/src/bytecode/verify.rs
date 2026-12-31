@@ -501,12 +501,21 @@ impl Rule<'_> {
                 let name = self.property(1)?;
                 let ty = match &object {
                     Ty::Named(id) => self.program.layouts[*id as usize].field(name).cloned(),
+                    Ty::SharedStruct(id) => match shared_field(self.program, *id, name)? {
+                        Some(ty) => Some(ty),
+                        None if matches!(name, "add" | "swap_if") => None,
+                        None => {
+                            let layout = &self.program.layouts[*id as usize];
+                            return Err(format!("shared {} has no field '{}'", layout.name, name));
+                        }
+                    },
                     Ty::Text
                     | Ty::Array
                     | Ty::IntArray
                     | Ty::FloatArray
                     | Ty::SharedInts
                     | Ty::SharedFloats
+                    | Ty::SharedBools
                         if name == "length" =>
                     {
                         Some(Ty::Int)
@@ -524,6 +533,15 @@ impl Rule<'_> {
                 }
                 let want = match &object {
                     Ty::Named(id) => self.program.layouts[*id as usize].field(name).cloned(),
+                    // A struct field takes a struct of its type, or a shared one.
+                    Ty::SharedStruct(id) => match shared_field(self.program, *id, name)? {
+                        Some(Ty::SharedStruct(_)) => None,
+                        Some(ty) => Some(ty),
+                        None => {
+                            let layout = &self.program.layouts[*id as usize];
+                            return Err(format!("shared {} has no field '{}'", layout.name, name));
+                        }
+                    },
                     _ => None,
                 };
                 self.read(2, want.unwrap_or(Ty::Any)).map(|_| ())
@@ -534,6 +552,7 @@ impl Rule<'_> {
                     // A place outside the array ends the process, so there is always an item.
                     Ty::IntArray | Ty::SharedInts => Ty::Int,
                     Ty::FloatArray | Ty::SharedFloats => Ty::Float,
+                    Ty::SharedBools => Ty::Bool,
                     _ => Ty::Any,
                 };
                 self.read(1, Ty::Any)?;
@@ -548,11 +567,20 @@ impl Rule<'_> {
             }
             Opcode::Share => {
                 self.count(3)?;
-                self.read(0, Ty::Any)?;
+                let value = self.read(0, Ty::Any)?;
                 let ty = match &self.operands[1] {
                     OperandType::Type(Ty::Int) => Ty::SharedInts,
                     OperandType::Type(Ty::Float) => Ty::SharedFloats,
-                    _ => return Err("only int and float items can be shared".to_string()),
+                    OperandType::Type(Ty::Bool) => Ty::SharedBools,
+                    // A struct: its type is the value's.
+                    OperandType::Type(Ty::Any) => match value {
+                        Ty::Named(id) => {
+                            crate::lang::shared::SharedShape::new(&self.program.layouts, id)?;
+                            Ty::SharedStruct(id)
+                        }
+                        _ => Ty::Any,
+                    },
+                    _ => return Err("only int, float and bool items, or structs of them, can be shared".to_string()),
                 };
                 self.write(2, ty)
             }
@@ -898,3 +926,15 @@ pub fn verify(bytecode: &Bytecode) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The type of a field of a shared struct: a number or bool, or a shared struct for a struct
+/// inside. `None` if there is no such field.
+fn shared_field(program: &Program, id: u32, name: &str) -> Result<Option<Ty>, String> {
+    use crate::lang::shared::{FieldKind, SharedShape};
+    let shape = SharedShape::new(&program.layouts, id)?;
+    Ok(shape.field(name).map(|field| match &field.kind {
+        FieldKind::Word(ty) => ty.clone(),
+        FieldKind::Struct(inner) => Ty::SharedStruct(inner.layout.id),
+    }))
+}
+

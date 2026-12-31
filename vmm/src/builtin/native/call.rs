@@ -144,6 +144,16 @@ impl<'a> Call<'a> {
             Value::SharedFloats(items) => {
                 self.floats_value((0..items.len()).map(|i| f64::from_bits(items.load(i))).collect())
             }
+            Value::SharedBools(items) => {
+                let items = (0..items.len()).map(|i| IonValue::bool(items.load(i) != 0)).collect();
+                self.list_value(items)
+            }
+            Value::SharedStruct(view) => {
+                let fields = view.fields();
+                let names = fields.iter().map(|(name, _)| self.text(name.as_bytes())).collect();
+                let values = fields.iter().map(|(_, value)| self.copy(value, depth - 1)).collect::<Result<_, _>>()?;
+                self.record_value(view.name().as_bytes(), names, values)
+            }
             Value::V4Int(items) => self.ints_value(items.to_vec()),
             Value::V4Float(items) => self.floats_value(items.to_vec()),
             Value::V4Bool(items) => {

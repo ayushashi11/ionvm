@@ -234,7 +234,14 @@ impl NativeProgram {
         let crosses = |value: &Value| {
             private
                 || Any::plain(value).is_some()
-                || matches!(value, Value::String(_) | Value::SharedInts(_) | Value::SharedFloats(_))
+                || matches!(
+                    value,
+                    Value::String(_)
+                        | Value::SharedInts(_)
+                        | Value::SharedFloats(_)
+                        | Value::SharedBools(_)
+                        | Value::SharedStruct(..)
+                )
         };
         if given.len() != types.len() || !given.iter().all(crosses) {
             return None;

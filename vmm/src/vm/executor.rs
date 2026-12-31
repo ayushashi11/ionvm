@@ -4329,7 +4329,7 @@ fn op_array_len<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Value::IntArray(a) => a.read().unwrap().len() as i64,
         Value::FloatArray(a) => a.read().unwrap().len() as i64,
         Value::V4Int(_) | Value::V4Float(_) | Value::V4Bool(_) => 4,
-        Value::SharedInts(items) | Value::SharedFloats(items) => items.len() as i64,
+        Value::SharedInts(items) | Value::SharedFloats(items) | Value::SharedBools(items) => items.len() as i64,
         Value::String(text) => text.len() as i64,
         _ => 0,
     };
@@ -5664,7 +5664,15 @@ fn op_share<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     let OperandType::Type(item) = &inst.operands[1] else {
         return ExecutionResult::Error("share needs the type of the items".to_string());
     };
-    match builtin::arrays::share(&array, item) {
+    let shared = match (item, &array) {
+        // A struct: the value says which.
+        (Ty::Any, Value::Object(_)) => {
+            builtin::arrays::share_struct(&array, ctx.bytecode.layouts.as_deref().unwrap_or_default())
+        }
+        (Ty::Any, other) => Err(format!("{} can't be shared", describe(other))),
+        (item, _) => builtin::arrays::share(&array, item),
+    };
+    match shared {
         Ok(shared) => save_value_to_operand(ctx.process, &inst.operands[2], shared),
         Err(message) => return ExecutionResult::Error(format!("in '{}': {}", function.name, message)),
     }

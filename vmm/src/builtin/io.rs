@@ -287,6 +287,29 @@ fn write_serialized_value<W: Write>(
             writer.write_all(b"]")
         }
 
+        Value::SharedBools(items) => {
+            writer.write_all(b"[")?;
+            for i in 0..items.len() {
+                if i > 0 {
+                    writer.write_all(b", ")?;
+                }
+                writer.write_all(if items.load(i) != 0 { b"true" } else { b"false" })?;
+            }
+            writer.write_all(b"]")
+        }
+
+        Value::SharedStruct(view) => {
+            write!(writer, "{} {{", view.name())?;
+            for (i, (name, value)) in view.fields().iter().enumerate() {
+                if i > 0 {
+                    writer.write_all(b",")?;
+                }
+                write!(writer, " {name}: ")?;
+                write_serialized_value(writer, value, depth + 1, active, debug)?;
+            }
+            writer.write_all(b" }")
+        }
+
         Value::V4Int(array) => {
             writer.write_all(b"[")?;
             for (i, item) in array.iter().enumerate() {

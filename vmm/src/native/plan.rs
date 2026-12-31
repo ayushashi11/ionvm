@@ -43,8 +43,17 @@ pub(super) enum Method {
 }
 
 /// The types whose values can be told apart while the program runs, apart from structs and enums.
-pub(super) const BUILT_IN_TYPES: [Ty; 9] = [
-    Ty::Int, Ty::Float, Ty::Bool, Ty::Text, Ty::Array, Ty::IntArray, Ty::FloatArray, Ty::SharedInts, Ty::SharedFloats,
+pub(super) const BUILT_IN_TYPES: [Ty; 10] = [
+    Ty::Int,
+    Ty::Float,
+    Ty::Bool,
+    Ty::Text,
+    Ty::Array,
+    Ty::IntArray,
+    Ty::FloatArray,
+    Ty::SharedInts,
+    Ty::SharedFloats,
+    Ty::SharedBools,
 ];
 
 pub(super) struct Plan<'a> {
@@ -135,6 +144,16 @@ impl<'a> Facts<'a> {
             Ty::FloatArray => Value::FloatArray(Arc::default()),
             Ty::SharedInts => Value::SharedInts(Shared::from_ints(&[])),
             Ty::SharedFloats => Value::SharedFloats(Shared::from_floats(&[])),
+            Ty::SharedBools => Value::SharedBools(Shared::from_ints(&[])),
+            Ty::SharedStruct(id) => {
+                let shape = crate::lang::shared::SharedShape::new(&self.program.layouts, *id).ok()?;
+                return match name {
+                    _ if shape.field(name).is_some() => None,
+                    "add" => Some(Method::Builtin("shared_add".to_string())),
+                    "swap_if" => Some(Method::Builtin("shared_swap_if".to_string())),
+                    _ => None,
+                };
+            }
             Ty::Named(id) => {
                 let layout = &self.program.layouts[*id as usize];
                 if layout.field(name).is_some() {
@@ -391,11 +410,22 @@ impl<'a> Facts<'a> {
 /// Can native code call this function through the VM when it stays interpreted?
 ///
 /// Only if every value that goes in or comes out is one that needs no copy to stay the same value:
-/// a number, a bool, nil, a text, or a shared array. A copy of anything that can change would hide
+/// a number, a bool, nil, a text, or a shared array or struct. A copy of anything that can change would hide
 /// the changes from one side, so a caller that passes such values stays interpreted too.
 pub(super) fn through_vm(function: &Function) -> bool {
     let crosses = |ty: &Ty| {
-        matches!(ty, Ty::Nil | Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::SharedInts | Ty::SharedFloats)
+        matches!(
+            ty,
+            Ty::Nil
+                | Ty::Int
+                | Ty::Float
+                | Ty::Bool
+                | Ty::Text
+                | Ty::SharedInts
+                | Ty::SharedFloats
+                | Ty::SharedBools
+                | Ty::SharedStruct(_)
+        )
     };
     function.fn_type == FunctionType::Regular
         && function.types.as_ref().is_some_and(|types| {

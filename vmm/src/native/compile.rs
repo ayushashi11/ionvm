@@ -297,6 +297,10 @@ fn build(
             function_names: bytecode.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect(),
             callable: vec![false; bytecode.functions.len()],
             empty: Static(Box::new([header(ARRAY, 0), 0, no_items.address()])),
+            shared_shapes: {
+                let layouts = bytecode.layouts.as_deref().unwrap_or_default();
+                (0..layouts.len()).map(|id| crate::lang::shared::SharedShape::new(layouts, id as u32).ok()).collect()
+            },
             ..Runtime::default()
         },
         statics: vec![no_items],
