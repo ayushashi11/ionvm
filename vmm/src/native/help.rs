@@ -69,6 +69,13 @@ pub(super) enum Help {
     BadCall,
     /// Call the function `extra`, which the interpreter runs. `Activation::resume` hands it to the VM.
     Call,
+    /// `pid, message`: send a copy. Handed to the VM like `Call`.
+    Send,
+    /// `args`: start a process with the function `extra`, or with the function value in place 0 if
+    /// `extra` is `u32::MAX`. Handed to the VM like `Call`.
+    Spawn,
+    /// Take the next message, and wait for one if there is none. Handed to the VM like `Call`.
+    Receive,
 }
 
 /// The instructions of `Help::Binary`.
@@ -78,12 +85,12 @@ pub(super) const BINARY: [Opcode; 11] = [Add, Sub, Mul, Div, Rem, Lt, Le, Gt, Ge
 pub(super) const MISSING: u64 = 5;
 
 impl Help {
-    const ALL: [Help; 25] = {
+    const ALL: [Help; 28] = {
         use Help::*;
         [
             Collect, NewArray, Constant, Binary, Not, Equal, Text, Format, Builtin, Push, Pop, Get, Index,
             SetIndex, Length, Field, Find, SetField, NewRecord, Share, SharedAdd, SwapIf, Admits, BadCall,
-            Call,
+            Call, Send, Spawn, Receive,
         ]
     };
 }
@@ -266,7 +273,7 @@ impl Machine<'_> {
                     let runtime = self.runtime;
                     Any::bool(self.admits(first, &runtime.types[extra as usize]))
                 }
-                Help::Call => return Err("IonVM bug: a call to the interpreter wasn't handed over".to_string()),
+                Help::Call | Help::Send | Help::Spawn | Help::Receive => return Err("IonVM bug: a request for the VM wasn't handed over".to_string()),
                 Help::BadCall => {
                     if first.kind() != FUNCTION {
                         return Err("callee not callable".to_string());
@@ -283,7 +290,7 @@ impl Machine<'_> {
         }
     }
 
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         // SAFETY: as in `arg`.
         unsafe { (*self.context).count as usize }
     }

@@ -277,7 +277,10 @@ impl<'a> Facts<'a> {
         plan.uses_this |= ops.contains(&OperandType::This);
         let dead = matches!(ops.last(), Some(OperandType::Register(to)) if !plan.read.contains(to));
         match inst.opcode {
-            Spawn | Send | Receive => return Err(format!("uses '{}'", inst.opcode.as_str())),
+            Spawn if !matches!(ops[0], OperandType::Function(_) | OperandType::Register(_)) => {
+                return Err("spawns something that isn't a function".to_string());
+            }
+            Spawn if ops.len() - 3 > ARGS => return Err("spawns with too many arguments".to_string()),
             // vrka loads a function into a register before it calls the function by name.
             LoadConst if dead => {}
             LoadConst => match &ops[0] {

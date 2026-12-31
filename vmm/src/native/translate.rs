@@ -950,6 +950,29 @@ impl<'a, 'b> Translator<'a, 'b> {
                     None => return Ok(false),
                 }
             }
+            Send => {
+                let (pid, message) = (self.value(&ops[0])?, self.value(&ops[1])?);
+                self.help(Help::Send, 0, &[pid, message]);
+            }
+            Receive => {
+                let message = self.ask(Help::Receive, 0, &[], &Ty::Any);
+                self.write(&ops[0], message)?;
+            }
+            Spawn => {
+                let mut args = Vec::new();
+                let function = match &ops[0] {
+                    OperandType::Function(name) => self.build.facts.indices[name.as_str()] as u32,
+                    callee => {
+                        args.push(self.value(callee)?);
+                        u32::MAX
+                    }
+                };
+                for arg in &ops[2..ops.len() - 1] {
+                    args.push(self.value(arg)?);
+                }
+                let pid = self.ask(Help::Spawn, function, &args, &Ty::Int);
+                self.write(&ops[ops.len() - 1], pid)?;
+            }
             Add | Sub | Mul | Div | Rem => {
                 let (left, right) = (self.value(&ops[0])?, self.value(&ops[1])?);
                 let result = self.arithmetic(inst.opcode, left, right);

@@ -343,6 +343,11 @@ impl Machine<'_> {
         Any { tag: context.tags[i], payload: context.bits[i] | context.refs[i] }
     }
 
+    /// Say how many places hold values that the collector must keep.
+    pub fn set_count(&mut self, count: usize) {
+        self.context().count = count as u32;
+    }
+
     pub fn set(&mut self, i: usize, value: Any) {
         let context = self.context();
         let is_ref = value.tag == REF;
@@ -428,6 +433,24 @@ impl Machine<'_> {
         }
         let image = Image::new(value, self.runtime)?;
         Some(self.put(&image))
+    }
+
+    /// Copy values out together, so that what they share stays shared.
+    pub fn export_all(&self, values: &[Any]) -> Vec<Value> {
+        let mut exporter = Exporter {
+            runtime: self.runtime,
+            bytecode: self.bytecode,
+            values: HashMap::new(),
+            waiting: Vec::new(),
+        };
+        // SAFETY: the values come from this process.
+        unsafe {
+            let copies = values.iter().map(|value| exporter.value(*value)).collect();
+            while let Some((object, value)) = exporter.waiting.pop() {
+                exporter.fill(object, &value);
+            }
+            copies
+        }
     }
 
     /// Copy a value out.

@@ -5,11 +5,11 @@ use std::sync::{Arc, RwLock};
 use crate::builtin;
 use crate::bytecode::instruction::{Bytecode, OperandType};
 use crate::bytecode::opcode::{OPCODE_COUNT, Opcode};
-use crate::bytecode::types::{LayoutKind, describe};
+use crate::bytecode::types::{LayoutKind, Ty, describe};
 use crate::lang::copy::{COPIED_PER_REDUCTION, copy_value};
 use crate::lang::{FunctionType, Object, Protection, Value, format_value_with_spec};
 use crate::lang::types::{Function, NativeJitFn};
-use crate::native::{Outcome, division_by_zero};
+use crate::native::{Need, Outcome, division_by_zero};
 use crate::vm::Scheduler;
 use crate::vm::frame::Frame;
 use crate::vm::process::{Parked, Process, WaitReason, WaitState};
@@ -152,41 +152,113 @@ pub fn run_turn(bytecode: &Bytecode, process: &mut Process, scheduler: &Schedule
     result
 }
 
-/// Run the native call that the process is in. `None` if it finished and the caller goes on.
+/// Run the native call that the process is in. `None` if it finished and the caller goes on, or if
+/// it called an interpreted function, whose frame is now on top.
 fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
-    let (Some(call), Some(program)) = (&mut ctx.process.native, &ctx.scheduler.native) else {
+    let Some(program) = &ctx.scheduler.native else {
         return Some(ExecutionResult::Error("no native call to run".to_string()));
     };
-    let value = match call.resume(program, ctx.bytecode, &mut ctx.process.reductions, &mut ctx.process.spare_stack) {
-        Outcome::Yielded => return Some(ExecutionResult::Continue),
-        Outcome::Finished(value) => value,
-        Outcome::Failed(message) => {
-            ctx.process.native = None;
+    loop {
+        let Some(call) = &mut ctx.process.native else {
+            return Some(ExecutionResult::Error("no native call to run".to_string()));
+        };
+        if call.receiving {
+            let Some(message) = ctx.process.mailbox.pop_front() else {
+                return Some(wait_for_message());
+            };
+            call.receiving = false;
+            ctx.process.reductions = ctx.process.reductions.saturating_sub(1);
+            if let Err(message) = call.give(program, ctx.bytecode, &message, &Ty::Any, "receive") {
+                return Some(ExecutionResult::Error(message));
+            }
+        }
+        let need = match call.resume(program, ctx.bytecode, &mut ctx.process.reductions, &mut ctx.process.spare_stack) {
+            Outcome::Yielded => return Some(ExecutionResult::Continue),
+            Outcome::Finished(value) => {
+                ctx.process.native = None;
+                let Some(frame) = ctx.process.frame_stack.last() else {
+                    ctx.process.entrypoint_return = Some(value);
+                    return Some(ExecutionResult::Terminate);
+                };
+                // The caller is still at its `call`, and the last operand says where the result goes.
+                let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
+                if let Some(dst) = inst.operands.last() {
+                    save_value_to_operand(ctx.process, dst, value);
+                }
+                ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+                return None;
+            }
+            Outcome::Failed(message) => {
+                ctx.process.native = None;
+                return Some(ExecutionResult::Error(message));
+            }
+            Outcome::Needs(need) => need,
+        };
+        let answer = match need {
+            Need::Call { function, args } => {
+                // The interpreter runs the function in a frame of its own, and `op_ret` gives the
+                // result back to the native call.
+                let call = ctx.process.native.take().unwrap();
+                let depth = ctx.process.frame_stack.len();
+                ctx.process.parked.push(Parked { call, depth, function });
+                let registers = ctx.bytecode.functions[function].register_count;
+                ctx.process.frame_stack.push(Frame::new(function, registers, args, OperandType::Register(0)));
+                return None;
+            }
+            Need::Send { pid, message } => {
+                // Already a copy.
+                let pid = match pid {
+                    Value::Int(pid) => pid as usize,
+                    _ => 0,
+                };
+                if pid == ctx.process.id {
+                    ctx.process.mailbox.push_back(message);
+                } else {
+                    let _ = ctx.scheduler.send_message(pid, message);
+                }
+                ctx.process.reductions = ctx.process.reductions.saturating_sub(1);
+                (Value::Nil, Ty::Nil)
+            }
+            Need::Spawn { function, mut args } => {
+                let (name, value) = match function {
+                    Some(index) => (ctx.bytecode.functions[index].name.clone(), None),
+                    None => match args.remove(0) {
+                        Value::Function(function) => {
+                            let name = function.read().unwrap().name.clone();
+                            (name, Some(function))
+                        }
+                        _ => (String::new(), None),
+                    },
+                };
+                match ctx.scheduler.spawn(&name, value, args) {
+                    Ok(pid) => (Value::Int(pid as i64), Ty::Int),
+                    Err(message) => {
+                        ctx.process.native = None;
+                        return Some(ExecutionResult::Error(message));
+                    }
+                }
+            }
+            Need::Receive => {
+                ctx.process.native.as_mut().unwrap().receiving = true;
+                continue;
+            }
+        };
+        let call = ctx.process.native.as_mut().unwrap();
+        if let Err(message) = call.give(program, ctx.bytecode, &answer.0, &answer.1, "the VM") {
             return Some(ExecutionResult::Error(message));
         }
-        Outcome::Calls { function, args } => {
-            // The interpreter runs the function in a frame of its own, and `op_ret` gives the result
-            // back to the native call.
-            let call = ctx.process.native.take().unwrap();
-            let depth = ctx.process.frame_stack.len();
-            ctx.process.parked.push(Parked { call, depth, function });
-            let registers = ctx.bytecode.functions[function].register_count;
-            ctx.process.frame_stack.push(Frame::new(function, registers, args, OperandType::Register(0)));
-            return None;
-        }
-    };
-    ctx.process.native = None;
-    let Some(frame) = ctx.process.frame_stack.last() else {
-        ctx.process.entrypoint_return = Some(value);
-        return Some(ExecutionResult::Terminate);
-    };
-    // The caller is still at its `call`, and the last operand says where the result goes.
-    let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
-    if let Some(dst) = inst.operands.last() {
-        save_value_to_operand(ctx.process, dst, value);
     }
-    ctx.process.frame_stack.last_mut().unwrap().pc += 1;
-    None
+}
+
+/// Wait for any message, without a timeout.
+fn wait_for_message() -> ExecutionResult {
+    ExecutionResult::Wait(Box::new(WaitState {
+        wait_id: 0,
+        reason: WaitReason::AnyMessage,
+        timeout: None,
+        dst_reg: None,
+        timeout_val: None,
+    }))
 }
 
 /// Begin a native call from an interpreted function. `None` if the function isn't native.
@@ -747,7 +819,9 @@ fn op_ret<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         // A native call called this function.
         let Parked { mut call, function, .. } = ctx.process.parked.pop().unwrap();
         let program = ctx.scheduler.native.as_ref().expect("native code runs without its program");
-        if let Err(message) = call.give(program, ctx.bytecode, function, &ret_val) {
+        let callee = &ctx.bytecode.functions[function];
+        let ty = callee.types.as_ref().map_or(&Ty::Any, |types| &types.ret);
+        if let Err(message) = call.give(program, ctx.bytecode, &ret_val, ty, &format!("'{}'", callee.name)) {
             return ExecutionResult::Error(message);
         }
         ctx.process.native = Some(call);

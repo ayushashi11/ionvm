@@ -689,7 +689,7 @@ impl Writer<'_> {
 
     fn statement(&mut self) {
         use Opcode::*;
-        match self.random.below(26) {
+        match self.random.below(28) {
             0 | 1 => {
                 let to = self.random.below(kinds().len());
                 let ty = kinds()[to].clone();
@@ -830,6 +830,16 @@ impl Writer<'_> {
                     self.add(LoadConst, vec![from, any.clone()]);
                 }
                 self.add(Cast, vec![any, OperandType::Type(ty), R(to)]);
+            }
+            26 | 27 => {
+                // A message to the process itself is a copy, so a change after sending doesn't show.
+                let message = self.some();
+                self.add(Send, vec![OperandType::SelfProc, message]);
+                if self.random.below(2) == 0 {
+                    self.statement();
+                }
+                let to = self.reg(&Ty::Any);
+                self.add(Receive, vec![to]);
             }
             _ => {
                 let ty = self.random.pick(&[Ty::Any, TREE, PAIR, Ty::Array]);

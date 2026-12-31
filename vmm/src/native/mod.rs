@@ -262,6 +262,7 @@ impl NativeProgram {
             heap: Heap::new(self.checking),
             stack: None,
             run: entry.run,
+            receiving: false,
         };
         let mut machine = call.machine(self, bytecode);
         if given.iter().all(|value| Any::plain(value).is_some()) {
@@ -295,9 +296,22 @@ pub(crate) enum Outcome {
     Yielded,
     Finished(Value),
     Failed(String),
-    /// Native code calls a function that stays interpreted. The VM runs it and hands the result to
-    /// `Activation::give` before it resumes this call.
-    Calls { function: usize, args: Vec<Value> },
+    /// Native code needs the VM. The VM does it and hands the answer to `Activation::give` before it
+    /// resumes this call.
+    Needs(Need),
+}
+
+/// What native code asks the VM to do, with values that are already copies.
+pub(crate) enum Need {
+    /// Run a function that stays interpreted. The answer is its result.
+    Call { function: usize, args: Vec<Value> },
+    /// The answer is nil.
+    Send { pid: Value, message: Value },
+    /// Start a process with the function `function`, or, if it is `None`, with the function value
+    /// that comes first in `args`. The answer is its pid.
+    Spawn { function: Option<usize>, args: Vec<Value> },
+    /// The answer is the next message.
+    Receive,
 }
 
 /// One running call of a native function.
@@ -308,6 +322,8 @@ pub struct Activation {
     /// Taken when the call first runs, so a process that waits for its first turn holds no stack.
     stack: Option<Stack>,
     run: EntryFn,
+    /// Waiting for a message, which `Need::Receive` asked for.
+    pub(crate) receiving: bool,
 }
 
 // SAFETY: the raw pointers point to memory this value owns, and the code they lead to doesn't use
@@ -333,27 +349,46 @@ impl Activation {
         Machine { context: self.context, heap: &mut self.heap, runtime: &program.runtime, bytecode, copied: 0 }
     }
 
-    /// Hand over the result of the interpreted function that this call is waiting for, which
-    /// `Outcome::Calls` named.
+    /// The request for the VM that native code made, if it made one. Takes its arguments.
+    fn need(machine: &mut Machine, help: u32, extra: u32) -> Option<Need> {
+        use help::Help;
+        let kind = [Help::Call, Help::Send, Help::Spawn, Help::Receive].into_iter().find(|kind| *kind as u32 == help)?;
+        // Every value that goes to the VM is copied, apart from texts, numbers and shared arrays,
+        // which stay the same values.
+        let count = machine.count();
+        let args: Vec<Any> = (0..count).map(|i| machine.arg(i)).collect();
+        let mut args = machine.export_all(&args);
+        machine.set_count(0);
+        Some(match kind {
+            Help::Call => Need::Call { function: extra as usize, args },
+            Help::Send => {
+                let message = args.pop().unwrap_or(Value::Nil);
+                Need::Send { pid: args.pop().unwrap_or(Value::Nil), message }
+            }
+            Help::Spawn => Need::Spawn { function: (extra != u32::MAX).then_some(extra as usize), args },
+            _ => Need::Receive,
+        })
+    }
+
+    /// Hand over the answer to what `Outcome::Needs` asked for. `what` names it in an error.
     pub(crate) fn give(
         &mut self,
         program: &NativeProgram,
         bytecode: &Bytecode,
-        function: usize,
         value: &Value,
+        ty: &Ty,
+        what: &str,
     ) -> Result<(), String> {
-        let callee = &bytecode.functions[function];
-        let ty = callee.types.as_ref().map_or(&Ty::Any, |types| &types.ret);
         let mut machine = self.machine(program, bytecode);
         let answer = match Any::plain(value) {
             Some(answer) => answer,
             None => match machine.import(value) {
                 Some(answer) => answer?,
-                None => return Err(format!("'{}' returned a value native code can't hold", callee.name)),
+                None => return Err(format!("{} gave a value native code can't hold", what)),
             },
         };
         if !machine.admits(answer, ty) {
-            return Err(format!("'{}' must return {}, got {}", callee.name, ty, machine.describe(answer)));
+            return Err(format!("{} must give {}, got {}", what, ty, machine.describe(answer)));
         }
         machine.set(0, answer);
         Ok(())
@@ -407,17 +442,10 @@ impl Activation {
             let (error, help, extra, function) =
                 unsafe { ((*context).error, (*context).help, (*context).extra, (*context).function) };
             let mut machine = self.machine(program, bytecode);
-            if status == Status::Help as u32 && help == help::Help::Call as u32 {
-                // Only numbers, bools, nil, texts and shared arrays go across (`plan::through_vm`), so
-                // these copies are the same values.
-                let count = unsafe { (*context).count } as usize;
-                let args = (0..count).map(|i| {
-                    let value = machine.arg(i);
-                    machine.export(value)
-                });
-                let args = args.collect();
-                unsafe { (*context).count = 0 };
-                return Outcome::Calls { function: extra as usize, args };
+            if status == Status::Help as u32 {
+                if let Some(need) = Self::need(&mut machine, help, extra) {
+                    return Outcome::Needs(need);
+                }
             }
             if status == Status::Failed as u32 {
                 let (value, length) = (machine.arg(0), machine.arg(1));
