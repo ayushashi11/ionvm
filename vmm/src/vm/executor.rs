@@ -154,7 +154,7 @@ fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
     let (Some(call), Some(program)) = (&mut ctx.process.native, &ctx.scheduler.native) else {
         return Some(ExecutionResult::Error("no native call to run".to_string()));
     };
-    let value = match call.resume(program, &mut ctx.process.reductions, &mut ctx.process.spare_stack) {
+    let value = match call.resume(program, ctx.bytecode, &mut ctx.process.reductions, &mut ctx.process.spare_stack) {
         Outcome::Yielded => return Some(ExecutionResult::Continue),
         Outcome::Finished(value) => value,
         Outcome::Failed(message) => {
@@ -181,10 +181,11 @@ fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
 fn start_native(
     ctx: &mut ExecutionContext<'_>,
     function: usize,
+    value: Option<&Arc<RwLock<Function>>>,
     args: &[Value],
 ) -> Option<Option<ExecutionResult>> {
     let program = ctx.scheduler.native.as_ref()?;
-    match program.start(function, args, ctx.process.id)? {
+    match program.start(ctx.bytecode, function, value, args, ctx.process.id, false)? {
         Ok(call) => ctx.process.native = Some(call),
         Err(message) => return Some(Some(ExecutionResult::Error(message))),
     }
@@ -407,13 +408,19 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                     .iter()
                     .map(|operand| resolve_operand(ctx.bytecode, ctx.process, operand))
                     .collect();
-                if let Some(Some(result)) = start_native(ctx, target_idx, &args) {
-                    return result;
+                match start_native(ctx, target_idx, None, &args) {
+                    Some(Some(result)) => return result,
+                    Some(None) => {
+                        drop(args);
+                        drop(caller_bound_function);
+                        become fetch_and_dispatch(ctx);
+                    }
+                    // The interpreter calls it below.
+                    None => {}
                 }
-                drop(args);
-                drop(caller_bound_function);
-                become fetch_and_dispatch(ctx);
             }
+            let frame = ctx.process.frame_stack.last().unwrap();
+            let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
             let target_func = &ctx.bytecode.functions[target_idx];
             if let Some(native_fn) = target_func.jit_compiled_fn {
                 let arg_count = match inst.operands[1] {
@@ -523,7 +530,7 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                             }
                         }
                     }
-                    match start_native(ctx, target_idx, &args) {
+                    match start_native(ctx, target_idx, Some(&f), &args) {
                         Some(Some(result)) => return result,
                         Some(None) => become fetch_and_dispatch(ctx),
                         None => {}

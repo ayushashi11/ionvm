@@ -36,6 +36,15 @@ pub struct Program {
 }
 
 impl Program {
+    pub fn new(bytecode: &Bytecode, layouts: &[Arc<Layout>]) -> Program {
+        let functions = bytecode.functions.iter();
+        Program {
+            functions: functions.map(|f| (f.name.clone(), Callee { types: f.types.clone() })).collect(),
+            layouts: layouts.to_vec(),
+            type_objects: bytecode.object_inits.iter().map(|(name, _)| name.clone()).collect(),
+        }
+    }
+
     pub fn layout(&self, name: &str) -> Option<&Arc<Layout>> {
         self.layouts.iter().find(|layout| layout.name == name)
     }
@@ -845,19 +854,20 @@ pub fn verify(bytecode: &Bytecode) -> Result<(), String> {
     };
     check_layouts(bytecode, layouts)?;
 
-    let mut program = Program { layouts: layouts.clone(), ..Program::default() };
+    let program = Program::new(bytecode, layouts);
+    let mut names = HashSet::new();
     for function in &bytecode.functions {
         let is_code = matches!(function.fn_type, FunctionType::Regular | FunctionType::Closure);
         if is_code != function.types.is_some() {
             return Err(format!("function '{}': has no types, or shouldn't have any", function.name));
         }
-        let callee = Callee { types: function.types.clone() };
-        if program.functions.insert(function.name.clone(), callee).is_some() {
+        if !names.insert(&function.name) {
             return Err(format!("function '{}': listed twice", function.name));
         }
     }
+    let mut names = HashSet::new();
     for (name, object) in &bytecode.object_inits {
-        if !program.type_objects.insert(name.clone()) {
+        if !names.insert(name) {
             return Err(format!("type '{}': listed twice", name));
         }
         let object = object.read().unwrap();

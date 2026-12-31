@@ -9,7 +9,7 @@ use vmm::vm::IonVM;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: ionvm [--disasm|-d] [--llvm|-l] [--jit] [--native] [--native-info] [--nvidia|--cuda] [--nvidia-info|--cuda-info] <bytecode_file.bin>");
+        eprintln!("Usage: ionvm [--disasm|-d] [--llvm|-l] [--jit] [--native] [--native-check] [--native-info] [--nvidia|--cuda] [--nvidia-info|--cuda-info] <bytecode_file.bin>");
         process::exit(1);
     }
 
@@ -18,6 +18,7 @@ fn main() {
     let mut enable_cuda = false;
     let mut enable_jit = false;
     let mut native = false;
+    let mut check_native = false;
     let mut show_native = false;
     let mut filename = "test_munchausen.bin".to_string();
 
@@ -50,6 +51,9 @@ fn main() {
             enable_jit = true;
         } else if arg == "--native" {
             native = true;
+        } else if arg == "--native-check" {
+            native = true;
+            check_native = true;
         } else if arg == "--native-info" {
             native = true;
             show_native = true;
@@ -104,7 +108,9 @@ fn main() {
         process::exit(1);
     }
 
-    let loaded = if native {
+    let loaded = if check_native {
+        IonVM::new_native_checked(bytecode)
+    } else if native {
         IonVM::new_native(bytecode)
     } else {
         IonVM::new_with_options(bytecode, enable_cuda, enable_jit)
