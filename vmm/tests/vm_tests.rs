@@ -654,7 +654,7 @@ fn test_bitwise_and_shift_jit() {
         object_inits: vec![],
     };
 
-    let mut vm = IonVM::new(bc).unwrap();
+    let mut vm = IonVM::new_with_options(bc, false, true).unwrap();
     // Verify worker function was JIT compiled
     assert!(vm.scheduler.bytecode.functions[0].jit_compiled_fn.is_some(), "bit_worker must be JIT compiled!");
 
@@ -778,7 +778,7 @@ fn test_sieve_bitpacked_jit() {
         object_inits: vec![],
     };
 
-    let mut vm = IonVM::new(bc).unwrap();
+    let mut vm = IonVM::new_with_options(bc, false, true).unwrap();
     assert!(vm.scheduler.bytecode.functions[0].jit_compiled_fn.is_some(), "sieve_kernel must be JIT compiled!");
 
     let res = vm.run();
@@ -863,7 +863,7 @@ fn test_fused_bit_opcodes_jit() {
         object_inits: vec![],
     };
 
-    let mut vm = IonVM::new(bc).unwrap();
+    let mut vm = IonVM::new_with_options(bc, false, true).unwrap();
     assert!(vm.scheduler.bytecode.functions[0].jit_compiled_fn.is_some(), "bit_fn must be JIT-compiled");
 
     let res = vm.run();
@@ -2185,4 +2185,42 @@ fn test_llvm_jit_simd_vector_and_string_execution() {
     }
     // "hello world!" has three 'l's
     assert_eq!(str_result, Value::Int(3));
+}
+
+#[test]
+fn test_jit_is_off_by_default() {
+    let bytecode = || Bytecode {
+        functions: vec![
+            Function::new(
+                "add_one".to_string(),
+                vec![
+                    Instruction::new(Opcode::LoadConst, vec![OperandType::Argument(0), OperandType::Register(0)]),
+                    Instruction::new(
+                        Opcode::Add,
+                        vec![OperandType::Register(0), OperandType::Constant(Value::Int(1)), OperandType::Register(1)],
+                    ),
+                    Instruction::new(Opcode::Ret, vec![OperandType::Register(1)]),
+                ],
+                2,
+                1,
+                FunctionType::Regular,
+            ),
+            Function::new(
+                "main".to_string(),
+                vec![Instruction::new(Opcode::Ret, vec![OperandType::Constant(Value::Nil)])],
+                1,
+                0,
+                FunctionType::Regular,
+            ),
+        ],
+        entry_point: "main".to_string(),
+        native_declarations: Vec::new(),
+        object_inits: vec![],
+    };
+
+    let default_vm = IonVM::new(bytecode()).unwrap();
+    assert!(default_vm.scheduler.bytecode.functions[0].jit_compiled_fn.is_none());
+
+    let jit_vm = IonVM::new_with_options(bytecode(), false, true).unwrap();
+    assert!(jit_vm.scheduler.bytecode.functions[0].jit_compiled_fn.is_some());
 }
