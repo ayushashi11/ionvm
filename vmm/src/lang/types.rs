@@ -228,6 +228,8 @@ pub enum Value {
     V4Bool([bool; 4]) = 12,
     SharedInts(Shared) = 13,
     SharedFloats(Shared) = 14,
+    /// Something outside the VM, such as a plugin's file or socket. See `lang::handle`.
+    Handle(Arc<crate::lang::handle::Handle>) = 15,
 }
 
 
@@ -280,6 +282,7 @@ impl Value {
             (Value::V4Float(a), Value::V4Float(b)) => a == b,
             (Value::V4Bool(a), Value::V4Bool(b)) => a == b,
             (Value::SharedInts(a), Value::SharedInts(b)) | (Value::SharedFloats(a), Value::SharedFloats(b)) => a.is(b),
+            (Value::Handle(a), Value::Handle(b)) => a.slot == b.slot && a.generation == b.generation,
             (Value::Nil, Value::Nil) => true,
             _ => false,
         }
@@ -301,6 +304,7 @@ impl Value {
             Value::V4Float(v) => format!("[V4Float {:?}]", v),
             Value::V4Bool(v) => format!("[V4Bool {:?}]", v),
             Value::SharedInts(a) | Value::SharedFloats(a) => format!("[Shared len={}]", a.len()),
+            Value::Handle(h) => format!("[Handle {}]", h.slot),
         }
     }
 }

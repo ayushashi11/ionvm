@@ -7,7 +7,7 @@
   - `src/vm/`: Preemptive scheduler, tail-call direct dispatch interpreter, and bytecode optimizer.
   - `src/jit/`: LLVM-based JIT compiler with loop and SLP SIMD vectorization.
   - `src/lang/`: High-performance object model, unboxed arrays (`IntArray`, `FloatArray`), pattern matching engine (`matcher.rs`), and string formatting (`format.rs`).
-  - `src/builtin/native/`: Polyglot C-ABI plugin dynamic loader (`loader.rs`), assembly fibers (`fiber.rs`), and C interop (`c_abi.rs`).
+  - `src/builtin/native/`: plugins: the C ABI of `include/ion_c_abi.h`, Rust plugins and the loader (see [PLUGINS.md](docs/PLUGINS.md)).
 - **`vm-ffi/` (Native Bridge & Stdlib):**
   - Two-tier trait system: `RawFfiFunction` (C++ vtable compatibility) and `FfiFunction` (generator coroutine resumption).
   - Native Rust coroutine generators (`FfiCoroutineFunction`) using `#![feature(coroutines)]`.
@@ -22,7 +22,7 @@
 2. **Actor Isolation:** No shared memory between processes. All communication must use `SEND`/`RECEIVE` via mailboxes (`VecDeque<Value>`).
 3. **Prototype Inheritance:** Objects use a prototype chain. `GetProp` traverses the chain; `SetProp` is local.
 4. **Register Architecture:** VM functions use a fixed number of registers (`arity` + `extra_regs`). Register 0 to `arity-1` are arguments.
-5. **Polyglot & Generator FFI:** Native C-ABI plugins with fiber yields and native Rust coroutines without assembly fibers.
+5. **Plugins:** C ABI plugins with typed, checked arguments and proved-safe handles, and Rust plugins that use the VM's own values.
 
 ## 🛠️ Operational Commands
 - **Build All:** `cargo build`
@@ -36,4 +36,4 @@
 - [IONPACK.md](IONPACK.md) - ZIP-based packaging and manifest spec.
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) - Scheduler, JIT pipeline, SIMD kernels, and FFI architecture.
 - [API_REFERENCE.md](docs/API_REFERENCE.md) - Complete API reference for VM, FFI traits, standard library, and C plugins.
-- [SAFETY.md](docs/SAFETY.md) - Complete audit of `unsafe` blocks, assembly fibers, memory layout, and invariants.
+- [SAFETY.md](docs/SAFETY.md) - Complete audit of `unsafe` blocks, memory layout, and invariants.

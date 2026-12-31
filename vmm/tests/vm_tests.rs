@@ -1204,6 +1204,52 @@ fn test_ffi_in_spawned_processes() {
     assert!(res.is_ok(), "VM execution failed in spawned processes: {:?}", res);
 }
 
+/// The GTK plugin of plugins/gui, built with GTK if pkg-config finds it, or headless.
+fn libgui() -> String {
+    static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+            let out = std::env::temp_dir().join(format!("ionvm_libgui_{}.so", std::process::id()));
+            let gtk = std::process::Command::new("pkg-config")
+                .args(["--cflags", "--libs", "gtk+-3.0"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_string).collect::<Vec<_>>());
+            let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".to_string());
+            let mut command = std::process::Command::new(cxx);
+            command.args(["-shared", "-fPIC", "-O2", "-Wall", "-Werror"]).arg(root.join("plugins/gui/libgui.cpp"));
+            match gtk {
+                Some(flags) => command.args(flags),
+                None => command.arg("-DIONVM_NO_GTK"),
+            };
+            assert!(command.arg("-o").arg(&out).status().unwrap().success(), "libgui should build");
+            out.to_string_lossy().into_owned()
+        })
+        .clone()
+}
+
+/// The example Rust plugin of plugins/rust_example, built with the same cargo, rustc and vmm.
+fn rust_example() -> String {
+    static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+            let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+            let mut command = std::process::Command::new(cargo);
+            command.current_dir(&root).args(["build", "-p", "rust_example"]);
+            if profile == "release" {
+                command.arg("--release");
+            }
+            assert!(command.status().unwrap().success(), "the Rust example plugin should build");
+            let target = std::env::var("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|_| root.join("target"));
+            target.join(profile).join("librust_example.so").to_string_lossy().into_owned()
+        })
+        .clone()
+}
+
 #[test]
 fn test_cpp_gtk_ffi_plugin_execution() {
     use vmm::bytecode::instruction::NativeDeclaration;
@@ -1245,7 +1291,7 @@ fn test_cpp_gtk_ffi_plugin_execution() {
         functions: vec![main_fn],
         entry_point: "main".to_string(),
         native_declarations: vec![NativeDeclaration {
-            lib_name: "/big_projs/ionvm/libgui.so".to_string(),
+            lib_name: libgui(),
             namespace: "gui".to_string(),
         }],
         object_inits: vec![],
@@ -1305,11 +1351,7 @@ fn test_rust_dylib_plugin_execution() {
         functions: vec![main_fn],
         entry_point: "main".to_string(),
         native_declarations: vec![NativeDeclaration {
-            lib_name: if std::path::Path::new("/big_projs/ionvm/librust_plugin.so").exists() {
-                "/big_projs/ionvm/librust_plugin.so".to_string()
-            } else {
-                "/tmp/librust_plugin.so".to_string()
-            },
+            lib_name: rust_example(),
             namespace: "rust_math".to_string(),
         }],
         object_inits: vec![],
@@ -1323,7 +1365,7 @@ fn test_rust_dylib_plugin_execution() {
 }
 
 #[test]
-fn test_c_fiber_yield_to_vm_execution() {
+fn test_c_plugin_calls_back_into_the_vm() {
     use std::sync::{Arc, RwLock};
     use vmm::bytecode::instruction::NativeDeclaration;
 
@@ -1347,8 +1389,7 @@ fn test_c_fiber_yield_to_vm_execution() {
             ],
         ),
         // r1 = Call("gui.yield_calc", arg: r0)
-        // Inside C: pauses via ion_c_yield("sqrt", 100.0), VM executes sqrt(100.0) -> 10.0,
-        // C resumes and calculates 50 + 10 = 60!
+        // The plugin asks the VM for sqrt(100.0) with host->call_function: 50 + 10 = 60.
         Instruction::new(
             Opcode::Call,
             vec![
@@ -1376,7 +1417,7 @@ fn test_c_fiber_yield_to_vm_execution() {
         functions: vec![main_fn],
         entry_point: "main".to_string(),
         native_declarations: vec![NativeDeclaration {
-            lib_name: "/big_projs/ionvm/libgui.so".to_string(),
+            lib_name: libgui(),
             namespace: "gui".to_string(),
         }],
         object_inits: vec![],

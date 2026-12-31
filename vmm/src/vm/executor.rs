@@ -6,7 +6,7 @@ use crate::builtin;
 use crate::bytecode::instruction::{Bytecode, OperandType};
 use crate::bytecode::opcode::{OPCODE_COUNT, Opcode};
 use crate::bytecode::types::{LayoutKind, Ty, describe};
-use crate::lang::copy::{COPIED_PER_REDUCTION, copy_value};
+use crate::lang::copy::{COPIED_PER_REDUCTION, copy_message, copy_value};
 use crate::lang::{FunctionType, Object, Protection, Value, format_value_with_spec};
 use crate::lang::types::{Function, NativeJitFn};
 use crate::native::{Need, Outcome, division_by_zero};
@@ -141,6 +141,93 @@ pub fn save_value_to_operand(proc: &mut Process, op: &OperandType, val: Value) {
         }
         _ => {}
     }
+}
+
+/// A plugin's view of the process that called it, to call back into the program.
+struct ProcessSite<'b> {
+    bytecode: &'b Bytecode,
+    scheduler: &'b Scheduler,
+    process: &'b mut Process,
+}
+
+impl ProcessSite<'_> {
+    /// Run a function of the program to its end, in a process of its own with the caller's id. It
+    /// may not wait for a message: the plugin's stack is in the way.
+    fn run(&mut self, index: usize, function: Option<&Arc<RwLock<Function>>>, args: Vec<Value>) -> Result<Value, String> {
+        let callee = &self.bytecode.functions[index];
+        if let Some(types) = &callee.types {
+            let this = function.and_then(|f| f.read().unwrap().bound_this.clone()).unwrap_or(Value::Nil);
+            types.check_call(&callee.name, &this, &args)?;
+        }
+        let mut frame = Frame::new(index, callee.register_count, args, OperandType::Register(0));
+        if let Some(function) = function {
+            frame.closure_env = function.read().unwrap().closure_env.clone();
+            frame.bound_function = Some(Arc::clone(function));
+        }
+        let mut inner = Process::new(self.process.id, crate::vm::PROC_REDUCTIONS);
+        inner.frame_stack.push(frame);
+        let result = loop {
+            inner.reductions = crate::vm::PROC_REDUCTIONS;
+            match run_turn(self.bytecode, &mut inner, self.scheduler) {
+                ExecutionResult::Continue => continue,
+                ExecutionResult::Terminate => break Ok(inner.entrypoint_return.take().unwrap_or(Value::Nil)),
+                ExecutionResult::Wait(_) => {
+                    break Err(format!("'{}', called from a plugin, waits for a message, which it can't", callee.name));
+                }
+                ExecutionResult::Error(message) => break Err(message),
+            }
+        };
+        // Messages it sent to its own process.
+        self.process.mailbox.extend(inner.mailbox.drain(..));
+        result
+    }
+}
+
+impl builtin::native::Site for ProcessSite<'_> {
+    fn pid(&self) -> usize {
+        self.process.id
+    }
+
+    fn call_function(&mut self, name: &str, args: Vec<Value>) -> Result<Value, String> {
+        if let Some(plugin) = builtin::native::plugin::find(name) {
+            return plugin.call(self, &args);
+        }
+        if let Some(&index) = self.scheduler.function_indices.get(name) {
+            return self.run(index, None, args);
+        }
+        if let Some(Ok(value)) = builtin::arrays::method(name, &args) {
+            return Ok(value);
+        }
+        builtin::call_native_with_bytecode(name, &args, Some(self.bytecode))
+            .ok_or_else(|| format!("no function '{name}' to call"))
+    }
+
+    fn call_value(&mut self, function: &Value, args: Vec<Value>) -> Result<Value, String> {
+        let Value::Function(function) = function else {
+            return Err(format!("{} is not a function", describe(function)));
+        };
+        let (name, fn_type, this) = {
+            let f = function.read().unwrap();
+            (f.name.clone(), f.fn_type.clone(), f.bound_this.clone())
+        };
+        match fn_type {
+            FunctionType::Native => {
+                let args: Vec<Value> = this.into_iter().chain(args).collect();
+                self.call_function(&name, args)
+            }
+            _ => match self.scheduler.function_indices.get(&name) {
+                Some(&index) => self.run(index, Some(function), args),
+                None => Err(format!("function '{name}' not found")),
+            },
+        }
+    }
+}
+
+/// Call a plugin function, if `name` is one.
+fn call_plugin(ctx: &mut ExecutionContext<'_>, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    let plugin = builtin::native::plugin::find(name)?;
+    let mut site = ProcessSite { bytecode: ctx.bytecode, scheduler: ctx.scheduler, process: &mut *ctx.process };
+    Some(plugin.call(&mut site, args))
 }
 
 /// Give a process its turn: finish its native call first if it has one, then go on interpreting.
@@ -664,8 +751,12 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                             let caller = &ctx.bytecode.functions[caller].name;
                             return ExecutionResult::Error(format!("in '{}': {}", caller, message));
                         }
-                        None => builtin::call_native_with_bytecode(&fn_name, &args, Some(ctx.bytecode))
-                            .unwrap_or(Value::Nil),
+                        None => match call_plugin(ctx, &fn_name, &args) {
+                            Some(Ok(value)) => value,
+                            Some(Err(message)) => return ExecutionResult::Error(message),
+                            None => builtin::call_native_with_bytecode(&fn_name, &args, Some(ctx.bytecode))
+                                .unwrap_or(Value::Nil),
+                        },
                     };
                     save_value_to_operand(ctx.process, &dst_op, res);
                     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
@@ -681,6 +772,18 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
             let frame = ctx.process.frame_stack.last().unwrap();
             let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
             if let OperandType::Function(name) = &inst.operands[0] {
+                let name = name.clone();
+                match call_plugin(ctx, &name, &args) {
+                    Some(Ok(res)) => {
+                        save_value_to_operand(ctx.process, &dst_op, res);
+                        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+                        become fetch_and_dispatch(ctx);
+                    }
+                    Some(Err(message)) => return ExecutionResult::Error(message),
+                    None => {}
+                }
+                let frame = ctx.process.frame_stack.last().unwrap();
+                let name = &name;
                 if let Some(res) =
                     builtin::call_native_with_bytecode(name, &args, Some(ctx.bytecode))
                 {
@@ -1471,11 +1574,13 @@ fn op_send<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         };
         (target_pid, msg_val)
     };
-    let (msg_val, size) = copy_value(&msg_val);
+    let (msg_val, size, handles) = copy_message(&msg_val);
 
     if target_pid == ctx.process.id {
         ctx.process.mailbox.push_back(msg_val);
     } else {
+        // Handles move with the message: the sender can't use them any more.
+        crate::lang::handle::give(&handles, ctx.process.id, target_pid);
         let _ = ctx.scheduler.send_message(target_pid, msg_val);
     }
 
@@ -1580,14 +1685,14 @@ fn op_spawn<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     }
 
     // One copy for everything, so that what the arguments share stays shared.
-    let (given, size) = copy_value(&Value::Array(Arc::new(RwLock::new(given))));
+    let (given, size, handles) = copy_message(&Value::Array(Arc::new(RwLock::new(given))));
     let Value::Array(given) = given else { unreachable!("an array copies to an array") };
     let mut given = std::mem::take(&mut *given.write().unwrap()).into_iter();
     let function = match given.next() {
         Some(Value::Function(function)) => Some(function),
         _ => None,
     };
-    match ctx.scheduler.spawn(&name, function, given.collect()) {
+    match ctx.scheduler.spawn_moving(&name, function, given.collect(), &handles, ctx.process.id) {
         Ok(pid) => {
             save_value_to_operand(ctx.process, dst, Value::Int(pid as i64));
             ctx.process.frame_stack.last_mut().unwrap().pc += 1;

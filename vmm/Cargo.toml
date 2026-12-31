@@ -42,6 +42,4 @@ cranelift-frontend = "0.139.1"
 cranelift-codegen = "0.139.1"
 cranelift-native = "0.139.1"
 
-[build-dependencies]
-vm-ffi = { path = "../vm-ffi" }
 

@@ -179,9 +179,9 @@ IonVM features a multi-tiered Foreign Function Interface (FFI) supporting high-p
 ├─────────────────────────────────┤         ├─────────────────────────────────┤
 │ • Trait: FfiFunction            │         │ • Trait: RawFfiFunction         │
 │ • Subtrait of RawFfiFunction    │         │ • Exact 9-slot C++ vtable match │
-│ • Native #[coroutine] closure   │         │ • IonCValue tagged union (16B)  │
-│ • Zero-overhead state machine   │         │ • Dedicated C fiber stack       │
-│ • 0 assembly / 0 OS fibers      │         │ • Assembly switch_context       │
+│ • Native #[coroutine] closure   │         │ • Plugin ABI 2 (ion_c_abi.h)    │
+│ • Zero-overhead state machine   │         │ • Typed, checked arguments      │
+│ • 0 assembly / 0 OS fibers      │         │ • Handles for resources         │
 └─────────────────────────────────┘         └─────────────────────────────────┘
 ```
 
@@ -195,11 +195,12 @@ Unlike foreign C functions that require stack manipulation, native Rust generato
 - On invocation, the closure compiles to a compiler-generated heap/stack state machine.
 - Each `yield` produces an `FfiResult`, and `resume` drives the state machine forward with zero assembly and zero OS fiber overhead.
 
-### 5.3 Foreign Language C-ABI Plugin Architecture (`IonCFunction`)
-For compiled languages like C, C++, Fortran, and Pascal:
-- Plugins export `IONVM_PLUGIN_MAGIC = 0x494F4E56` and `ionvm_plugin_init`.
-- Arguments and return values are marshaled via `IonCValue` (16-byte tagged union).
-- **C Fibers (`vmm/src/builtin/native/fiber.rs`)**: Because native C functions do not have compiler-generated state machines, yielding back to the VM (`ion_c_yield`) is supported via lightweight fiber stacks. The VM saves/restores callee-saved registers (`switch_context`) and dispatches the callback in the VM before switching back into the C execution context.
+### 5.3 Plugins
+Native libraries are not in the `FfiRegistry`: they define functions through plugin ABI 2
+(`include/ion_c_abi.h`) or, for Rust, with the VM's own values. The executor calls them before the
+built-in functions. Arguments and results are checked against the types the plugin declared, and
+files, sockets and other resources are handles checked against a table on every use. See
+[PLUGINS.md](PLUGINS.md).
 
 ### 5.4 Cooperative VM FFI Return Handling (`FfiReturn`)
 When an FFI function returns:
@@ -225,7 +226,7 @@ When an FFI function returns:
 - `vmm/src/vm/simd.rs`: Hardware SIMD and AVX-512 accelerated numerical kernels.
 - `vmm/src/jit/llvm_translator.rs`: LLVM IR code generator and JIT compilation engine.
 - `vmm/src/jit/translator.rs`: JIT eligibility verifier and compilation interface.
-- `vmm/src/builtin/native/`: Polyglot C-ABI plugins, assembly fiber switching, and dynamic shared library loader.
+- `vmm/src/builtin/native/`: plugins: the C ABI, Rust plugins and the loader. `vmm/src/lang/handle.rs`: the handle table.
 - `vm-ffi/`: Foreign Function Interface, Rust coroutine generators, and modular standard library bridge.
 - `include/ion_c_abi.h`: Standard C/C++ header for native IonVM plugin development.
 - `docs/SAFETY.md`: Complete audit of all `unsafe` blocks, invariants, failure modes, and mitigations.

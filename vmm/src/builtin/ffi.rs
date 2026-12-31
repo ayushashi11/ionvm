@@ -15,7 +15,7 @@ use crate::lang::types::{Object, Property, Protection, Value};
 impl ToFfiValue for Value {
     fn to_ffi(&self) -> FfiValue {
         match self {
-            Value::Nil => FfiValue::Unit,
+            Value::Nil | Value::Handle(_) => FfiValue::Unit,
             Value::Bool(b) => FfiValue::Boolean(*b),
             Value::Int(i) => FfiValue::Integer(*i),
             Value::Float(f) => FfiValue::Float(*f),
@@ -211,17 +211,29 @@ pub fn with_ffi_registry<R>(f: impl FnOnce(&mut FfiRegistry) -> R) -> R {
     })
 }
 
-fn sync_registered_natives(reg: &mut FfiRegistry) {
-    crate::builtin::native::sync_registered_natives(reg);
+/// A function that adds to the registry of every worker, like the syntax library of the compiler.
+pub type RegisterFn = unsafe extern "Rust" fn(&mut FfiRegistry);
+
+static REGISTERS: std::sync::Mutex<Vec<RegisterFn>> = std::sync::Mutex::new(Vec::new());
+
+/// Add functions to the registry of every worker, now and later.
+pub fn register_everywhere(register: RegisterFn) {
+    REGISTERS.lock().unwrap().push(register);
+    FFI_REGISTRY.with(sync_if_needed);
 }
 
+/// Apply the registrations this worker hasn't seen yet.
 fn sync_if_needed(reg_cell: &RefCell<FfiRegistry>) {
-    let global_ver = crate::builtin::native::get_native_version();
-    let local_ver = LOCAL_SYNC_VERSION.get();
-    if local_ver < global_ver {
+    let seen = LOCAL_SYNC_VERSION.get();
+    let registers = REGISTERS.lock().unwrap();
+    if seen < registers.len() {
+        let new: Vec<RegisterFn> = registers[seen..].to_vec();
+        drop(registers);
         let mut reg = reg_cell.borrow_mut();
-        sync_registered_natives(&mut *reg);
-        LOCAL_SYNC_VERSION.set(global_ver);
+        for register in &new {
+            unsafe { register(&mut reg) };
+        }
+        LOCAL_SYNC_VERSION.set(seen + new.len());
     }
 }
 

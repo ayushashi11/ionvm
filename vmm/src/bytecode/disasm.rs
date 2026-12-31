@@ -295,6 +295,7 @@ fn print_pattern_value<W: Write>(w: &mut W, value: &Value) -> io::Result<()> {
         Value::Bool(value) => write!(w, "{}", value),
         Value::String(value) => write!(w, "{:?}", value),
         Value::Nil => write!(w, "nil"),
+        Value::Handle(handle) => write!(w, "handle({})", handle.slot),
         Value::Object(_) => write!(w, "object"),
         Value::Function(function) => write!(w, "fn({})", function.read().unwrap().name),
         Value::Array(values) => write!(w, "array(len={})", values.read().unwrap().len()),

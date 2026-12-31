@@ -324,6 +324,7 @@ pub fn write_value<W: Write>(w: &mut W, val: &Value) -> Result<(), SerError> {
         Value::Nil => {
             write_string(w, "nil")?;
         }
+        Value::Handle(_) => return Err(SerError::UnsupportedSerialization),
         Value::Array(arr) => {
             write_string(w, "array")?;
             let borrowed = arr.read().unwrap();

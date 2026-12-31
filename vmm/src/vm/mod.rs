@@ -71,6 +71,18 @@ impl Scheduler {
         function: Option<Arc<RwLock<Function>>>,
         args: Vec<Value>,
     ) -> Result<usize, String> {
+        self.spawn_moving(func_name, function, args, &[], 0)
+    }
+
+    /// Start a process, and move `handles` from process `from` to it before it runs.
+    pub(crate) fn spawn_moving(
+        &self,
+        func_name: &str,
+        function: Option<Arc<RwLock<Function>>>,
+        args: Vec<Value>,
+        handles: &[Arc<crate::lang::handle::Handle>],
+        from: usize,
+    ) -> Result<usize, String> {
         let fn_idx = self
             .function_indices
             .get(func_name)
@@ -86,6 +98,7 @@ impl Scheduler {
             state.next_pid += 1;
             state.next_pid - 1
         };
+        crate::lang::handle::give(handles, from, pid);
         let mut proc = new_process(pid, &self.bytecode, self.native.as_ref(), fn_idx, function.as_ref(), args)?;
         if let (Some(frame), Some(function)) = (proc.frame_stack.last_mut(), function) {
             frame.closure_env = function.read().unwrap().closure_env.clone();
@@ -242,6 +255,7 @@ pub fn worker_loop(sched: Arc<Scheduler>) {
                     state.entrypoint_return = process.entrypoint_return.clone();
                 }
                 process.state = ProcessState::Terminated;
+                crate::lang::handle::end(process.id);
                 state.active_processes = state.active_processes.saturating_sub(1);
                 if let Some(observers) = state.process_monitors.remove(&process.id) {
                     for obs_pid in observers {
@@ -271,6 +285,7 @@ pub fn worker_loop(sched: Arc<Scheduler>) {
                     state.last_error = Some(format!("Process {} error: {}", process.id, msg));
                 }
                 process.state = ProcessState::Terminated;
+                crate::lang::handle::end(process.id);
                 state.active_processes = state.active_processes.saturating_sub(1);
                 if state.active_processes == 0 {
                     sched.cond.notify_all();
@@ -449,6 +464,7 @@ impl IonVM {
             }
             ExecutionResult::Terminate => {
                 process.state = ProcessState::Terminated;
+                crate::lang::handle::end(process.id);
                 state.active_processes = state.active_processes.saturating_sub(1);
                 if let Some(observers) = state.process_monitors.remove(&process.id) {
                     for obs_pid in observers {
@@ -470,6 +486,7 @@ impl IonVM {
             }
             ExecutionResult::Error(msg) => {
                 process.state = ProcessState::Terminated;
+                crate::lang::handle::end(process.id);
                 state.active_processes = state.active_processes.saturating_sub(1);
                 return Err(format!("Process {} error: {}", process.id, msg));
             }

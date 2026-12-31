@@ -215,6 +215,7 @@ pub fn describe(value: &Value) -> String {
         Value::SharedFloats(_) => "shared [float]".to_string(),
         Value::V4Int(_) | Value::V4Float(_) | Value::V4Bool(_) => "vector".to_string(),
         Value::Function(_) => "function".to_string(),
+        Value::Handle(_) => "handle".to_string(),
         Value::Object(object) => match &object.read().unwrap().layout {
             Some(layout) => layout.name.clone(),
             None => "record".to_string(),

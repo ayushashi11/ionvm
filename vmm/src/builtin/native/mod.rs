@@ -1,16 +1,13 @@
-pub mod c_abi;
-pub mod fiber;
+//! Plugins: native libraries a program loads. C, C++ and other languages use the C ABI of
+//! include/ion_c_abi.h; Rust plugins use the VM's own types (see `rust`).
+
+pub mod abi;
+pub mod call;
 pub mod loader;
-pub mod rust_lib;
+pub mod plugin;
+pub mod rust;
 
-pub use fiber::ion_c_yield;
-
-pub use c_abi::{
-    IonCData, IonCFunction, IonCFunctionPtr, IonCPluginInitFn, IonCRegisterCallback, IonCValue,
-    ION_VAL_BOOL, ION_VAL_FLOAT, ION_VAL_INT, ION_VAL_NIL, ION_VAL_POINTER, ION_VAL_STRING,
-};
-pub use loader::{
-    get_native_version, get_registered_c_functions, load_native_library, register_rust_plugin,
-    sync_registered_natives, IONVM_PLUGIN_MAGIC,
-};
-pub use rust_lib::RustPluginRegisterFn;
+pub use call::Site;
+pub use loader::{define_rust_functions, load_native_library};
+/// Add `vm_ffi` functions to every worker. Not a plugin: see `define_rust_functions` for those.
+pub use crate::builtin::ffi::register_everywhere as register_rust_plugin;

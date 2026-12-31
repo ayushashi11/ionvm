@@ -134,6 +134,8 @@ fn write_serialized_value<W: Write>(
 
         Value::Nil => writer.write_all(b"null"),
 
+        Value::Handle(handle) => write_json_string(writer, &format!("[Handle {}]", handle.slot), false),
+
         Value::Function(f) => {
             let name = f
                 .read()

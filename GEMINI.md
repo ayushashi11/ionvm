@@ -10,7 +10,7 @@ IonVM is a research virtual machine written in Rust, designed for **actor-model 
 - **JIT Compiler:** `vmm/src/jit/` (LLVM JIT with loop/SLP auto-vectorization)
 - **Instruction Set:** `vmm/src/bytecode/` (Instruction and Opcode definitions)
 - **Data Model & Pattern Matching:** `vmm/src/lang/` (Value enum, unboxed arrays, pattern matching engine `matcher.rs`, string formatter `format.rs`)
-- **Native Extension Loader & C-ABI:** `vmm/src/builtin/native/` (Dynamic plugin loader, C-ABI fibers, foreign interop)
+- **Native Extension Loader & C-ABI:** `vmm/src/builtin/native/` (plugin loader, C ABI 2 of include/ion_c_abi.h, Rust plugins; handles in lang/handle.rs)
 - **FFI Layer & Stdlib:** `vm-ffi/` (RawFfiFunction, FfiFunction inheritance, native Rust coroutines, standard library)
 - **Native C Headers:** `include/ion_c_abi.h` (C-ABI plugin header for external shared libraries)
 - **Frontend/Compiler:** the separate `vrka` repository (the Mesh language)

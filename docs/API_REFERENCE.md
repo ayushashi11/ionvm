@@ -183,53 +183,8 @@ String manipulation is performed directly by the VM using hardware-accelerated A
 
 ---
 
-## 🔌 C-ABI Foreign Plugin Interface (`include/ion_c_abi.h`)
+## 🔌 Plugins (`include/ion_c_abi.h`)
 
-IonVM natively loads external shared objects (`.so`, `.dylib`, `.dll`) and in-memory ELF objects written in C, C++, Fortran, or Pascal without wrappers.
-
-### Plugin Header & Magic
-Plugins must export the magic identifier:
-```c
-#include "ion_c_abi.h"
-
-uint32_t IONVM_PLUGIN_MAGIC = 0x494F4E56;
-```
-
-### Tagged Value (`IonCValue`)
-A 16-byte C-compatible tagged union:
-```c
-typedef struct IonCValue {
-    int32_t tag;         /* ION_VAL_NIL, INT, FLOAT, BOOL, STRING, POINTER */
-    int32_t _reserved;   /* 8-byte alignment padding */
-    union {
-        int64_t int_val;
-        double float_val;
-        int32_t bool_val;
-        const char* string_val;
-        void* ptr_val;
-    } data;
-} IonCValue;
-```
-
-### Native Function Signature
-```c
-typedef int32_t (*IonCFunction)(const IonCValue* args, size_t argc, IonCValue* out);
-```
-
-### Plugin Initialization Hook
-```c
-int32_t ionvm_plugin_init(void* reg_ctx, IonCRegisterCallback reg_cb) {
-    reg_cb(reg_ctx, "my_mod.compute", my_func, 2, ION_TYPE_INT);
-    return 0;
-}
-```
-
-### Cooperative C-to-VM Fiber Yield
-C functions can yield execution back to the VM to invoke callbacks via `ion_c_yield`:
-```c
-IonCValue cb_args[1] = { { .tag = ION_VAL_FLOAT, .data.float_val = 144.0 } };
-IonCValue cb_res;
-ion_c_yield("sqrt", cb_args, 1, &cb_res);
-```
-Under the hood, IonVM manages a dedicated fiber execution stack for the C function, swapping CPU registers (`%rbx`, `%rsp`, `%rbp`, `%r12-%r15`) and returning to user code once the VM callback finishes.
+C, C++ and other native plugins use plugin ABI 2, and Rust plugins use the VM's own values. See
+[PLUGINS.md](PLUGINS.md).
 
