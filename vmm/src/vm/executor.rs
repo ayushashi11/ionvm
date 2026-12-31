@@ -5,6 +5,7 @@ use std::sync::{Arc, RwLock};
 use crate::builtin;
 use crate::bytecode::instruction::{Bytecode, OperandType};
 use crate::bytecode::opcode::OPCODE_COUNT;
+use crate::bytecode::types::{LayoutKind, describe};
 use crate::lang::{FunctionType, Object, Protection, Value, format_value_with_spec};
 use crate::lang::types::{Function, NativeJitFn};
 use crate::vm::Scheduler;
@@ -405,7 +406,7 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         }
     }
 
-    let (callee_val, _arg_count, dst_op, args) = {
+    let (callee_val, by_name, dst_op, args) = {
         let frame = ctx.process.frame_stack.last().unwrap();
         let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
         let callee_val = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[0]);
@@ -422,7 +423,8 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                 &inst.operands[2 + i],
             ));
         }
-        (callee_val, arg_count, dst, args)
+        let by_name = matches!(inst.operands[0], OperandType::Function(_));
+        (callee_val, by_name, dst, args)
     };
 
     match callee_val {
@@ -439,13 +441,19 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
             };
             match fn_type {
                 FunctionType::Regular | FunctionType::Closure => {
-                    let target_idx = ctx
-                        .bytecode
-                        .functions
-                        .iter()
-                        .position(|func| func.name == fn_name)
-                        .unwrap_or(0);
+                    let Some(&target_idx) = ctx.scheduler.function_indices.get(&fn_name) else {
+                        return ExecutionResult::Error(format!("function '{}' not found", fn_name));
+                    };
                     let target_func = &ctx.bytecode.functions[target_idx];
+                    // The load-time checker has already seen a call by name.
+                    if !by_name {
+                        if let Some(types) = &target_func.types {
+                            let this = bound_this.as_ref().unwrap_or(&Value::Nil);
+                            if let Err(message) = types.check_call(&fn_name, this, &args) {
+                                return ExecutionResult::Error(message);
+                            }
+                        }
+                    }
                     if let Some(native_fn) = target_func.jit_compiled_fn {
                         let mut out_res = Value::Nil;
                         let mut regs = std::mem::ManuallyDrop::new(vec![
@@ -1053,7 +1061,9 @@ fn op_set_prop<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         (obj_val, prop_name, val)
     };
 
-    let _ = builtin::properties::set_property(&obj_val, &prop_name, val, false);
+    if let Err(message) = builtin::properties::set_property(&obj_val, &prop_name, val, false) {
+        return ExecutionResult::Error(message);
+    }
     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
     become fetch_and_dispatch(ctx);
 }
@@ -3613,6 +3623,7 @@ fn op_E_make_enum<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
             .iter()
             .find(|(name, _)| name == &enum_name)
             .map(|(_, prototype)| Arc::clone(prototype));
+        let layout = ctx.bytecode.layout(&enum_name).cloned();
         let mut obj = Object::new(prototype);
         obj.set_property("@", Value::String(enum_name), Protection::Readonly);
         obj.set_property("@@", Value::String(variant_name), Protection::Readonly);
@@ -3630,6 +3641,7 @@ fn op_E_make_enum<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
             );
             obj.set_property(&index.to_string(), value, Protection::Writeable);
         }
+        obj.layout = layout;
         save_value_to_operand(
             ctx.process,
             &dst_op,
@@ -5049,6 +5061,69 @@ fn op_V_munch_range<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
 
 
 // -----------------------------------------------------------------------------
+// Typed Code Handlers
+// -----------------------------------------------------------------------------
+
+fn op_cast<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    let frame = ctx.process.frame_stack.last().unwrap();
+    let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
+    let value = resolve_operand(ctx.bytecode, ctx.process, &inst.operands[0]);
+    if let OperandType::Type(ty) = &inst.operands[1] {
+        if !ty.admits(&value) {
+            return ExecutionResult::Error(format!(
+                "in '{}': expected {}, got {}",
+                ctx.bytecode.functions[frame.function_index].name,
+                ctx.bytecode.type_name(ty),
+                describe(&value)
+            ));
+        }
+    }
+    save_value_to_operand(ctx.process, &inst.operands[2], value);
+    ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+    become fetch_and_dispatch(ctx);
+}
+
+
+fn op_new_struct<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    let frame = ctx.process.frame_stack.last().unwrap();
+    let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
+    let (OperandType::Property(name), OperandType::RegisterList(registers)) =
+        (&inst.operands[0], &inst.operands[1])
+    else {
+        return ExecutionResult::Error("new_struct needs a name and a register list".to_string());
+    };
+    let Some(layout) = ctx.bytecode.layout(name) else {
+        return ExecutionResult::Error(format!("struct '{}' has no layout", name));
+    };
+    let mut object = Object::new(match resolve_operand(ctx.bytecode, ctx.process, &inst.operands[0]) {
+        Value::Object(prototype) => Some(prototype),
+        _ => None,
+    });
+    if let LayoutKind::Struct(fields) = &layout.kind {
+        for ((field, _), register) in fields.iter().zip(registers) {
+            let value = frame.registers.get(*register).cloned().unwrap_or(Value::Nil);
+            object.set_property(field, value, Protection::Writeable);
+        }
+    }
+    object.layout = Some(Arc::clone(layout));
+    let object = Value::Object(Arc::new(RwLock::new(object)));
+    save_value_to_operand(ctx.process, &inst.operands[2], object);
+    ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+    become fetch_and_dispatch(ctx);
+}
+
+
+fn op_trap<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    let frame = ctx.process.frame_stack.last().unwrap();
+    let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
+    ExecutionResult::Error(match inst.operands.first() {
+        Some(OperandType::Constant(Value::String(message))) => message.clone(),
+        _ => "trap".to_string(),
+    })
+}
+
+
+// -----------------------------------------------------------------------------
 // Dispatch Table (160 Opcodes)
 // -----------------------------------------------------------------------------
 
@@ -5235,4 +5310,8 @@ pub static DISPATCH_TABLE: [HandlerFn; OPCODE_COUNT] = [
     op_V_cmp_lt_I,  // 158: VCmpLtI
     // SIMD Benchmark
     op_V_munch_range,  // 159: VMunchRange
+    // Typed code
+    op_cast,  // 160: Cast
+    op_new_struct,  // 161: NewStruct
+    op_trap,  // 162: Trap
 ];

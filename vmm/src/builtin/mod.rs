@@ -153,12 +153,16 @@ pub fn make_option(bytecode: &Bytecode, value: Option<Value>) -> Value {
             _ => None,
         })
         .unwrap_or_else(|| "__ionvm.prelude.Option".to_string());
+    let layout = bytecode.layout(&type_name).cloned();
     let mut object = Object::new(prototype);
     object.set_property("@", Value::String(type_name), Protection::Readonly);
     object.set_property("@@", Value::String(variant.to_string()), Protection::Readonly);
     if let Some(payload) = payload {
         object.set_property("@payload_0", payload.clone(), Protection::Writeable);
         object.set_property("0", payload, Protection::Writeable);
+    }
+    if let Some(layout) = &layout {
+        object.attach_layout(layout);
     }
     Value::Object(Arc::new(RwLock::new(object)))
 }
@@ -181,10 +185,14 @@ pub fn make_result(bytecode: &Bytecode, result: Result<Value, Value>) -> Value {
             _ => None,
         })
         .unwrap_or_else(|| "__ionvm.prelude.Result".to_string());
+    let layout = bytecode.layout(&type_name).cloned();
     let mut object = Object::new(prototype);
     object.set_property("@", Value::String(type_name), Protection::Readonly);
     object.set_property("@@", Value::String(variant.to_string()), Protection::Readonly);
     object.set_property("@payload_0", payload.clone(), Protection::Writeable);
     object.set_property("0", payload, Protection::Writeable);
+    if let Some(layout) = &layout {
+        object.attach_layout(layout);
+    }
     Value::Object(Arc::new(RwLock::new(object)))
 }

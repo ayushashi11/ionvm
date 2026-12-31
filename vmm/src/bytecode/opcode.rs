@@ -204,9 +204,17 @@ pub enum Opcode {
 
     // SIMD Benchmark
     VMunchRange,
+
+    // Typed code
+    /// `value, type, dst`: check that a value has a type, or end the process.
+    Cast,
+    /// `struct name, registers in field order, dst`: make a struct with every field set.
+    NewStruct,
+    /// `message`: end the process.
+    Trap,
 }
 
-pub const OPCODE_COUNT: usize = Opcode::VMunchRange as usize + 1;
+pub const OPCODE_COUNT: usize = Opcode::Trap as usize + 1;
 
 impl Opcode {
     pub fn as_str(&self) -> &'static str {
@@ -371,6 +379,9 @@ impl Opcode {
             Opcode::VCmpGtI => "V_cmp_gt_I",
             Opcode::VCmpLtI => "V_cmp_lt_I",
             Opcode::VMunchRange => "V_munch_range",
+            Opcode::Cast => "cast",
+            Opcode::NewStruct => "new_struct",
+            Opcode::Trap => "trap",
         }
     }
 
@@ -536,6 +547,9 @@ impl Opcode {
             "V_cmp_gt_I" => Some(Opcode::VCmpGtI),
             "V_cmp_lt_I" => Some(Opcode::VCmpLtI),
             "V_munch_range" => Some(Opcode::VMunchRange),
+            "cast" => Some(Opcode::Cast),
+            "new_struct" => Some(Opcode::NewStruct),
+            "trap" => Some(Opcode::Trap),
             _ => None,
         }
     }

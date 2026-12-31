@@ -4,6 +4,7 @@ use std::sync::{Arc, RwLock};
 
 use crate::bytecode::instruction::{Bytecode, Instruction, JumpCase, OperandType};
 use crate::bytecode::opcode::Opcode;
+use crate::bytecode::types::{FnSig, FnTypes, Layout, LayoutKind, Ty};
 use crate::lang::types::{ArrayPattern, Function, FunctionType, ListSegment, Object, Pattern, Property, Protection, Value};
 
 #[derive(Debug, thiserror::Error)]
@@ -16,8 +17,48 @@ pub enum SerError {
     InvalidEnumTag(String),
     #[error("Unsupported serialization operation")]
     UnsupportedSerialization,
+    #[error("Bytecode format version {0} isn't supported (this VM reads version {FORMAT_VERSION})")]
+    UnsupportedVersion(u64),
 }
 
+
+/// A typed file starts with this. Read as the function count of an old file, it is far over the
+/// limit, so the two can't be mixed up.
+const MAGIC: [u8; 8] = *b"IonVMbc\0";
+/// The version of the typed format. Raise it when the format or the meaning of an instruction
+/// changes.
+pub const FORMAT_VERSION: u64 = 2;
+
+/// Most items to make room for before reading any, so a damaged count can't use up the memory.
+const MAX_RESERVE: usize = 1024;
+/// Highest number that can be a property name of an object in a file.
+const MAX_INDEX: usize = 1 << 20;
+const MAX_NESTING: usize = 200;
+
+thread_local! {
+    static NESTING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Held while reading something that can contain itself, so a damaged file can't use up the stack.
+struct Nested;
+
+impl Nested {
+    fn enter() -> Result<Nested, SerError> {
+        NESTING.with(|depth| {
+            if depth.get() >= MAX_NESTING {
+                return Err(SerError::InvalidTag("nested too deeply".to_string()));
+            }
+            depth.set(depth.get() + 1);
+            Ok(Nested)
+        })
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTING.with(|depth| depth.set(depth.get() - 1));
+    }
+}
 
 fn write_u64<W: Write>(w: &mut W, v: u64) -> Result<(), SerError> {
     w.write_all(&v.to_le_bytes())?;
@@ -140,6 +181,7 @@ pub fn write_object<W: Write>(w: &mut W, obj: &Object) -> Result<(), SerError> {
 }
 
 pub fn read_object<R: Read>(r: &mut R) -> Result<Arc<RwLock<Object>>, SerError> {
+    let _nested = Nested::enter()?;
     let has_proto = read_bool(r)?;
     let proto = if has_proto {
         Some(read_object(r)?)
@@ -153,6 +195,9 @@ pub fn read_object<R: Read>(r: &mut R) -> Result<Arc<RwLock<Object>>, SerError> 
         let name = read_string(r)?;
         let prop = read_property(r)?;
         if let Some(idx) = crate::lang::types::parse_numeric_key(&name) {
+            if idx > MAX_INDEX {
+                return Err(SerError::InvalidTag(format!("Property index {} exceeds limit", idx)));
+            }
             if idx >= indexed.len() {
                 indexed.resize(idx + 1, None);
             }
@@ -166,6 +211,8 @@ pub fn read_object<R: Read>(r: &mut R) -> Result<Arc<RwLock<Object>>, SerError> 
         prototype: proto,
         properties,
         indexed,
+        layout: None,
+        locked: false,
     })))
 }
 
@@ -228,6 +275,9 @@ fn read_load_time_object<R: Read>(
         let name = read_string(r)?;
         let prop = read_property(r)?;
         if let Some(idx) = crate::lang::types::parse_numeric_key(&name) {
+            if idx > MAX_INDEX {
+                return Err(SerError::InvalidTag(format!("Property index {} exceeds limit", idx)));
+            }
             if idx >= indexed.len() {
                 indexed.resize(idx + 1, None);
             }
@@ -240,6 +290,8 @@ fn read_load_time_object<R: Read>(
         prototype,
         properties,
         indexed,
+        layout: None,
+        locked: false,
     })
 }
 
@@ -319,6 +371,7 @@ pub fn write_value<W: Write>(w: &mut W, val: &Value) -> Result<(), SerError> {
 }
 
 pub fn read_value<R: Read>(r: &mut R) -> Result<Value, SerError> {
+    let _nested = Nested::enter()?;
     let tag = read_string(r)?;
     match tag.as_str() {
         "int" => Ok(Value::Int(read_i64(r)?)),
@@ -333,7 +386,7 @@ pub fn read_value<R: Read>(r: &mut R) -> Result<Value, SerError> {
             if len > 1024 * 1024 {
                 return Err(SerError::InvalidTag(format!("Array length {} exceeds limit", len)));
             }
-            let mut items = Vec::with_capacity(len);
+            let mut items = Vec::with_capacity(len.min(MAX_RESERVE));
             for _ in 0..len {
                 items.push(read_value(r)?);
             }
@@ -344,7 +397,7 @@ pub fn read_value<R: Read>(r: &mut R) -> Result<Value, SerError> {
             if len > 10 * 1024 * 1024 {
                 return Err(SerError::InvalidTag(format!("IntArray length {} exceeds limit", len)));
             }
-            let mut items = Vec::with_capacity(len);
+            let mut items = Vec::with_capacity(len.min(MAX_RESERVE));
             for _ in 0..len {
                 items.push(read_i64(r)?);
             }
@@ -355,7 +408,7 @@ pub fn read_value<R: Read>(r: &mut R) -> Result<Value, SerError> {
             if len > 10 * 1024 * 1024 {
                 return Err(SerError::InvalidTag(format!("FloatArray length {} exceeds limit", len)));
             }
-            let mut items = Vec::with_capacity(len);
+            let mut items = Vec::with_capacity(len.min(MAX_RESERVE));
             for _ in 0..len {
                 items.push(read_f64(r)?);
             }
@@ -414,7 +467,7 @@ pub fn read_list_segment<R: Read>(r: &mut R) -> Result<ListSegment, SerError> {
         "elem" => Ok(ListSegment::Element(read_pattern(r)?)),
         "elems" => {
             let count = read_u64(r)? as usize;
-            let mut pats = Vec::with_capacity(count);
+            let mut pats = Vec::with_capacity(count.min(MAX_RESERVE));
             for _ in 0..count {
                 pats.push(read_pattern(r)?);
             }
@@ -436,7 +489,7 @@ pub fn write_array_pattern<W: Write>(w: &mut W, pat: &ArrayPattern) -> Result<()
 
 pub fn read_array_pattern<R: Read>(r: &mut R) -> Result<ArrayPattern, SerError> {
     let count = read_u64(r)? as usize;
-    let mut segments = Vec::with_capacity(count);
+    let mut segments = Vec::with_capacity(count.min(MAX_RESERVE));
     for _ in 0..count {
         segments.push(read_list_segment(r)?);
     }
@@ -523,6 +576,7 @@ pub fn write_pattern<W: Write>(w: &mut W, pattern: &Pattern) -> Result<(), SerEr
 }
 
 pub fn read_pattern<R: Read>(r: &mut R) -> Result<Pattern, SerError> {
+    let _nested = Nested::enter()?;
     let tag = read_string(r)?;
     match tag.as_str() {
         "wildcard" => Ok(Pattern::Wildcard),
@@ -530,7 +584,7 @@ pub fn read_pattern<R: Read>(r: &mut R) -> Result<Pattern, SerError> {
         "bind" => Ok(Pattern::Bind(read_u64(r)? as usize)),
         "tuple" => {
             let count = read_u64(r)? as usize;
-            let mut items = Vec::with_capacity(count);
+            let mut items = Vec::with_capacity(count.min(MAX_RESERVE));
             for _ in 0..count {
                 items.push(read_pattern(r)?);
             }
@@ -538,7 +592,7 @@ pub fn read_pattern<R: Read>(r: &mut R) -> Result<Pattern, SerError> {
         }
         "object" => {
             let count = read_u64(r)? as usize;
-            let mut props = Vec::with_capacity(count);
+            let mut props = Vec::with_capacity(count.min(MAX_RESERVE));
             for _ in 0..count {
                 let key = read_string(r)?;
                 let pat = read_pattern(r)?;
@@ -645,11 +699,16 @@ pub fn write_operand<W: Write>(w: &mut W, op: &OperandType) -> Result<(), SerErr
             write_string(w, "captured")?;
             write_u64(w, *slot as u64)?;
         }
+        OperandType::Type(ty) => {
+            write_string(w, "type")?;
+            write_type(w, ty)?;
+        }
     }
     Ok(())
 }
 
 pub fn read_operand<R: Read>(r: &mut R) -> Result<OperandType, SerError> {
+    let _nested = Nested::enter()?;
     let tag = read_string(r)?;
     match tag.as_str() {
         "register" => Ok(OperandType::Register(read_u64(r)? as usize)),
@@ -663,7 +722,7 @@ pub fn read_operand<R: Read>(r: &mut R) -> Result<OperandType, SerError> {
         "pattern" => Ok(OperandType::Pattern(read_pattern(r)?)),
         "register_list" => {
             let count = read_u64(r)? as usize;
-            let mut regs = Vec::with_capacity(count);
+            let mut regs = Vec::with_capacity(count.min(MAX_RESERVE));
             for _ in 0..count {
                 regs.push(read_u64(r)? as usize);
             }
@@ -671,7 +730,7 @@ pub fn read_operand<R: Read>(r: &mut R) -> Result<OperandType, SerError> {
         }
         "property_list" => {
             let count = read_u64(r)? as usize;
-            let mut props = Vec::with_capacity(count);
+            let mut props = Vec::with_capacity(count.min(MAX_RESERVE));
             for _ in 0..count {
                 props.push(read_string(r)?);
             }
@@ -679,7 +738,7 @@ pub fn read_operand<R: Read>(r: &mut R) -> Result<OperandType, SerError> {
         }
         "constant_list" => {
             let count = read_u64(r)? as usize;
-            let mut consts = Vec::with_capacity(count);
+            let mut consts = Vec::with_capacity(count.min(MAX_RESERVE));
             for _ in 0..count {
                 consts.push(read_value(r)?);
             }
@@ -687,7 +746,7 @@ pub fn read_operand<R: Read>(r: &mut R) -> Result<OperandType, SerError> {
         }
         "payload_key_list" => {
             let count = read_u64(r)? as usize;
-            let mut keys = Vec::with_capacity(count);
+            let mut keys = Vec::with_capacity(count.min(MAX_RESERVE));
             for _ in 0..count {
                 keys.push(read_operand(r)?);
             }
@@ -695,7 +754,7 @@ pub fn read_operand<R: Read>(r: &mut R) -> Result<OperandType, SerError> {
         }
         "jump_table" => {
             let count = read_u64(r)? as usize;
-            let mut cases = Vec::with_capacity(count);
+            let mut cases = Vec::with_capacity(count.min(MAX_RESERVE));
             for _ in 0..count {
                 let tag = read_i64(r)?;
                 let offset = read_i64(r)?;
@@ -704,6 +763,7 @@ pub fn read_operand<R: Read>(r: &mut R) -> Result<OperandType, SerError> {
             Ok(OperandType::JumpTable(cases))
         }
         "captured" => Ok(OperandType::Captured(read_u64(r)? as usize)),
+        "type" => Ok(OperandType::Type(read_type(r)?)),
         _ => Err(SerError::InvalidTag(tag)),
     }
 }
@@ -725,7 +785,7 @@ pub fn read_instruction<R: Read>(r: &mut R) -> Result<Instruction, SerError> {
     if count > 1024 {
         return Err(SerError::InvalidTag(format!("Operand count {} exceeds limit 1024", count)));
     }
-    let mut operands = Vec::with_capacity(count);
+    let mut operands = Vec::with_capacity(count.min(MAX_RESERVE));
     for _ in 0..count {
         operands.push(read_operand(r)?);
     }
@@ -758,12 +818,18 @@ pub fn read_function<R: Read>(r: &mut R) -> Result<Function, SerError> {
     if inst_count > 1_000_000 {
         return Err(SerError::InvalidTag(format!("Instruction count {} exceeds limit 1,000,000", inst_count)));
     }
-    let mut instructions = Vec::with_capacity(inst_count);
+    let mut instructions = Vec::with_capacity(inst_count.min(MAX_RESERVE));
     for _ in 0..inst_count {
         instructions.push(read_instruction(r)?);
     }
     let register_count = read_u64(r)? as usize;
     let argument_count = read_u64(r)? as usize;
+    // The VM allocates this many slots before it runs anything.
+    if register_count.max(argument_count) > 1_000_000 {
+        return Err(SerError::InvalidTag(format!(
+            "Function '{name}' has {register_count} registers and {argument_count} arguments, the limit is 1,000,000"
+        )));
+    }
     let fn_type_tag = read_string(r)?;
     let fn_type = match fn_type_tag.as_str() {
         "Regular" => FunctionType::Regular,
@@ -785,10 +851,149 @@ pub fn read_function<R: Read>(r: &mut R) -> Result<Function, SerError> {
         call_counter: 0,
         jit_compiled_fn: None,
         closure_env: None,
+        types: None,
     })
 }
 
+fn write_types<W: Write>(w: &mut W, types: &[Ty]) -> Result<(), SerError> {
+    write_u64(w, types.len() as u64)?;
+    types.iter().try_for_each(|ty| write_type(w, ty))
+}
+
+fn read_types<R: Read>(r: &mut R) -> Result<Vec<Ty>, SerError> {
+    let count = read_u64(r)?;
+    (0..count).map(|_| read_type(r)).collect()
+}
+
+pub fn write_type<W: Write>(w: &mut W, ty: &Ty) -> Result<(), SerError> {
+    match ty {
+        Ty::Any => write_string(w, "any"),
+        Ty::Nil => write_string(w, "nil"),
+        Ty::Int => write_string(w, "int"),
+        Ty::Float => write_string(w, "float"),
+        Ty::Bool => write_string(w, "bool"),
+        Ty::Text => write_string(w, "text"),
+        Ty::Array => write_string(w, "array"),
+        Ty::IntArray => write_string(w, "int_array"),
+        Ty::FloatArray => write_string(w, "float_array"),
+        Ty::Named(id) => {
+            write_string(w, "named")?;
+            write_u64(w, *id as u64)
+        }
+        Ty::Fn(sig) => {
+            write_string(w, "fn")?;
+            write_types(w, &sig.params)?;
+            write_type(w, &sig.ret)
+        }
+    }
+}
+
+pub fn read_type<R: Read>(r: &mut R) -> Result<Ty, SerError> {
+    let _nested = Nested::enter()?;
+    let tag = read_string(r)?;
+    match tag.as_str() {
+        "any" => Ok(Ty::Any),
+        "nil" => Ok(Ty::Nil),
+        "int" => Ok(Ty::Int),
+        "float" => Ok(Ty::Float),
+        "bool" => Ok(Ty::Bool),
+        "text" => Ok(Ty::Text),
+        "array" => Ok(Ty::Array),
+        "int_array" => Ok(Ty::IntArray),
+        "float_array" => Ok(Ty::FloatArray),
+        "named" => u32::try_from(read_u64(r)?)
+            .map(Ty::Named)
+            .map_err(|_| SerError::InvalidTag("type number is too large".to_string())),
+        "fn" => {
+            let params = read_types(r)?;
+            let ret = read_type(r)?;
+            Ok(Ty::Fn(Arc::new(FnSig { params, ret })))
+        }
+        _ => Err(SerError::InvalidTag(tag)),
+    }
+}
+
+/// The last part of a typed file: struct and enum layouts, then the types of each function.
+fn write_type_section<W: Write>(w: &mut W, bc: &Bytecode, layouts: &[Arc<Layout>]) -> Result<(), SerError> {
+    write_u64(w, layouts.len() as u64)?;
+    for layout in layouts {
+        write_string(w, &layout.name)?;
+        match &layout.kind {
+            LayoutKind::Struct(fields) => {
+                write_string(w, "struct")?;
+                write_u64(w, fields.len() as u64)?;
+                for (name, ty) in fields {
+                    write_string(w, name)?;
+                    write_type(w, ty)?;
+                }
+            }
+            LayoutKind::Enum(variants) => {
+                write_string(w, "enum")?;
+                write_u64(w, variants.len() as u64)?;
+                for (name, payload) in variants {
+                    write_string(w, name)?;
+                    write_types(w, payload)?;
+                }
+            }
+        }
+    }
+    for function in &bc.functions {
+        write_bool(w, function.types.is_some())?;
+        if let Some(types) = &function.types {
+            write_types(w, &types.params)?;
+            write_type(w, &types.ret)?;
+            write_type(w, &types.this)?;
+            write_types(w, &types.registers)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_type_section<R: Read>(r: &mut R, bc: &mut Bytecode) -> Result<(), SerError> {
+    let count = read_u64(r)?;
+    let mut layouts = Vec::new();
+    for id in 0..count {
+        let id = u32::try_from(id).map_err(|_| SerError::InvalidTag("too many types".to_string()))?;
+        let name = read_string(r)?;
+        let kind = read_string(r)?;
+        let members = read_u64(r)?;
+        let kind = match kind.as_str() {
+            "struct" => LayoutKind::Struct(
+                (0..members).map(|_| Ok((read_string(r)?, read_type(r)?))).collect::<Result<_, SerError>>()?,
+            ),
+            "enum" => LayoutKind::Enum(
+                (0..members).map(|_| Ok((read_string(r)?, read_types(r)?))).collect::<Result<_, SerError>>()?,
+            ),
+            _ => return Err(SerError::InvalidTag(kind)),
+        };
+        layouts.push(Arc::new(Layout { id, name, kind }));
+    }
+    for function in &mut bc.functions {
+        if read_bool(r)? {
+            let params = read_types(r)?;
+            let ret = read_type(r)?;
+            let this = read_type(r)?;
+            let registers = read_types(r)?;
+            function.types = Some(Arc::new(FnTypes { params, ret, this, registers }));
+        }
+    }
+    bc.layouts = Some(layouts);
+    Ok(())
+}
+
+/// Write a file. One with types gets a header with the format version; one without is written the
+/// way it always was.
 pub fn write_bytecode<W: Write>(w: &mut W, bc: &Bytecode) -> Result<(), SerError> {
+    if let Some(layouts) = &bc.layouts {
+        w.write_all(&MAGIC)?;
+        write_u64(w, FORMAT_VERSION)?;
+        write_body(w, bc)?;
+        return write_type_section(w, bc, layouts);
+    }
+    write_body(w, bc)
+}
+
+fn write_body<W: Write>(w: &mut W, bc: &Bytecode) -> Result<(), SerError> {
     write_u64(w, bc.functions.len() as u64)?;
     for f in &bc.functions {
         write_function(w, f)?;
@@ -833,19 +1038,34 @@ pub fn write_bytecode<W: Write>(w: &mut W, bc: &Bytecode) -> Result<(), SerError
     Ok(())
 }
 
+/// Read a file, typed or not. This only decodes it: `verify` checks what it says.
 pub fn read_bytecode<R: Read>(r: &mut R) -> Result<Bytecode, SerError> {
+    let first = read_u64(r)?;
+    if first.to_le_bytes() != MAGIC {
+        return read_body(r, first as usize);
+    }
+    let version = read_u64(r)?;
+    if version != FORMAT_VERSION {
+        return Err(SerError::UnsupportedVersion(version));
+    }
     let count = read_u64(r)? as usize;
+    let mut bytecode = read_body(r, count)?;
+    read_type_section(r, &mut bytecode)?;
+    Ok(bytecode)
+}
+
+fn read_body<R: Read>(r: &mut R, count: usize) -> Result<Bytecode, SerError> {
     if count > 100_000 {
         return Err(SerError::InvalidTag(format!("Function count {} exceeds limit 100,000", count)));
     }
-    let mut functions = Vec::with_capacity(count);
+    let mut functions = Vec::with_capacity(count.min(MAX_RESERVE));
     for _ in 0..count {
         functions.push(read_function(r)?);
     }
     let entry_point = read_string(r)?;
     let native_declarations = match read_u64(r) {
         Ok(decl_count) => {
-            let mut decls = Vec::with_capacity(decl_count as usize);
+            let mut decls = Vec::with_capacity((decl_count as usize).min(MAX_RESERVE));
             for _ in 0..decl_count {
                 let lib_name = read_string(r)?;
                 let namespace = read_string(r)?;
@@ -858,7 +1078,7 @@ pub fn read_bytecode<R: Read>(r: &mut R) -> Result<Bytecode, SerError> {
 
     let object_inits = match read_u64(r) {
         Ok(init_count) => {
-            let mut inits = Vec::with_capacity(init_count as usize);
+            let mut inits = Vec::with_capacity((init_count as usize).min(MAX_RESERVE));
             let mut objects = HashMap::new();
             for _ in 0..init_count {
                 let name = read_string(r)?;
@@ -876,5 +1096,6 @@ pub fn read_bytecode<R: Read>(r: &mut R) -> Result<Bytecode, SerError> {
         entry_point,
         native_declarations,
         object_inits,
+        layouts: None,
     })
 }

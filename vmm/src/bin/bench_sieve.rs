@@ -106,6 +106,7 @@ pub fn build_sieve_bytecode(limit: i64) -> Bytecode {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     }
 }
 

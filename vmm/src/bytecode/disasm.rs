@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 use crate::bytecode::instruction::{Bytecode, OperandType};
+use crate::bytecode::types::{LayoutKind, Ty};
 use crate::lang::types::Value;
 
 pub fn print_disassembly<W: Write>(w: &mut W, bytecode: &Bytecode) -> io::Result<()> {
@@ -26,12 +27,38 @@ pub fn print_disassembly_with_options<W: Write>(w: &mut W, bytecode: &Bytecode, 
         }
         writeln!(w)?;
     }
+    for layout in bytecode.layouts.iter().flatten() {
+        writeln!(w, "Type #{} '{}'", layout.id, layout.name)?;
+        match &layout.kind {
+            LayoutKind::Struct(fields) => {
+                for (name, ty) in fields {
+                    writeln!(w, "  {}: {}", name, ty)?;
+                }
+            }
+            LayoutKind::Enum(variants) => {
+                for (name, payload) in variants {
+                    write!(w, "  {}(", name)?;
+                    print_types(w, payload)?;
+                    writeln!(w, ")")?;
+                }
+            }
+        }
+        writeln!(w)?;
+    }
     for func in &bytecode.functions {
         writeln!(
             w,
             "Function '{}' (regs: {}, args: {}):",
             func.name, func.register_count, func.argument_count
         )?;
+        if let Some(types) = &func.types {
+            write!(w, "  types: (")?;
+            print_types(w, &types.params)?;
+            writeln!(w, ") -> {}, this: {}", types.ret, types.this)?;
+            write!(w, "  registers: ")?;
+            print_types(w, &types.registers)?;
+            writeln!(w)?;
+        }
         let mut opt_func = func.clone();
         crate::vm::optimizer::optimize_function(&mut opt_func);
 
@@ -74,6 +101,16 @@ pub fn print_disassembly_with_options<W: Write>(w: &mut W, bytecode: &Bytecode, 
     Ok(())
 }
 
+fn print_types<W: Write>(w: &mut W, types: &[Ty]) -> io::Result<()> {
+    for (i, ty) in types.iter().enumerate() {
+        if i > 0 {
+            write!(w, ", ")?;
+        }
+        write!(w, "{}", ty)?;
+    }
+    Ok(())
+}
+
 fn print_operands<W: Write>(w: &mut W, operands: &[OperandType]) -> io::Result<()> {
     for (i, op) in operands.iter().enumerate() {
         if i > 0 {
@@ -93,6 +130,7 @@ fn print_operands<W: Write>(w: &mut W, operands: &[OperandType]) -> io::Result<(
             OperandType::Offset(off) => write!(w, "off({})", off)?,
             OperandType::Argument(a) => write!(w, "arg{}", a)?,
             OperandType::Property(p) => write!(w, "prop(\"{}\")", p)?,
+            OperandType::Type(ty) => write!(w, "{}", ty)?,
             OperandType::This => write!(w, "this")?,
             OperandType::SelfProc => write!(w, "self")?,
             OperandType::Pattern(pattern) => print_pattern(w, pattern)?,

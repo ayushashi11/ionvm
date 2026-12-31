@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use crate::bytecode::instruction::Instruction;
+use crate::bytecode::types::{FnTypes, Layout, LayoutKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Protection {
@@ -22,6 +23,10 @@ pub struct Object {
     pub prototype: Option<Arc<RwLock<Object>>>,
     pub properties: HashMap<String, Property>,
     pub indexed: Vec<Option<Property>>,
+    /// The struct or enum this is an instance of, in a typed program.
+    pub layout: Option<Arc<Layout>>,
+    /// A type object of a typed program can't be changed once the program has loaded.
+    pub locked: bool,
 }
 
 impl PartialEq for Object {
@@ -41,7 +46,32 @@ impl Object {
             prototype,
             properties: HashMap::new(),
             indexed: Vec::new(),
+            layout: None,
+            locked: false,
         }
+    }
+
+    /// Mark this object as an instance of `layout`, if it holds everything the layout promises.
+    pub fn attach_layout(&mut self, layout: &Arc<Layout>) -> bool {
+        let holds = match &layout.kind {
+            LayoutKind::Struct(fields) => fields.iter().all(|(name, ty)| {
+                self.properties.get(name).is_some_and(|property| ty.admits(&property.value))
+            }),
+            LayoutKind::Enum(_) => match self.properties.get("@@").map(|property| &property.value) {
+                Some(Value::String(variant)) => layout.variant(variant).is_some_and(|payload| {
+                    payload.iter().enumerate().all(|(i, ty)| {
+                        self.properties
+                            .get(&format!("@payload_{}", i))
+                            .is_some_and(|property| ty.admits(&property.value))
+                    })
+                }),
+                _ => false,
+            },
+        };
+        if holds {
+            self.layout = Some(Arc::clone(layout));
+        }
+        holds
     }
 
     pub fn get_property(&self, name: &str) -> Option<Value> {
@@ -125,6 +155,8 @@ pub struct Function {
     pub call_counter: usize,
     pub jit_compiled_fn: Option<NativeJitFn>,
     pub closure_env: Option<Arc<RwLock<Vec<Value>>>>,
+    /// The types the load-time checker proved. `None` for native functions and files without types.
+    pub types: Option<Arc<FnTypes>>,
 }
 
 impl PartialEq for Function {
@@ -136,6 +168,7 @@ impl PartialEq for Function {
             && self.return_type == other.return_type
             && self.bound_this == other.bound_this
             && self.fn_type == other.fn_type
+            && self.types == other.types
             && match (&self.closure_env, &other.closure_env) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || *a.read().unwrap() == *b.read().unwrap(),
@@ -163,6 +196,7 @@ impl Function {
             call_counter: 0,
             jit_compiled_fn: None,
             closure_env: None,
+            types: None,
         }
     }
 

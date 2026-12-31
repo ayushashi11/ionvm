@@ -1,4 +1,5 @@
 use crate::bytecode::opcode::Opcode;
+use crate::bytecode::types::{Layout, Ty};
 use crate::lang::types::{Function, Object, Pattern, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,6 +25,7 @@ pub enum OperandType {
     PayloadKeyList(Vec<OperandType>),
     JumpTable(Vec<JumpCase>),
     Captured(usize),
+    Type(Ty),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -66,6 +68,23 @@ pub struct Bytecode {
     pub entry_point: String,
     pub native_declarations: Vec<NativeDeclaration>,
     pub object_inits: Vec<(String, std::sync::Arc<std::sync::RwLock<Object>>)>,
+    /// The structs and enums of a typed file. `None` means the file has no types, so the VM runs it
+    /// without checking it first.
+    pub layouts: Option<Vec<std::sync::Arc<Layout>>>,
+}
+
+impl Bytecode {
+    pub fn layout(&self, name: &str) -> Option<&std::sync::Arc<Layout>> {
+        self.layouts.as_ref()?.iter().find(|layout| layout.name == name)
+    }
+
+    /// How to show a type to a person: a struct or enum goes by its name.
+    pub fn type_name(&self, ty: &Ty) -> String {
+        match (ty, &self.layouts) {
+            (Ty::Named(id), Some(layouts)) if (*id as usize) < layouts.len() => layouts[*id as usize].name.clone(),
+            _ => ty.to_string(),
+        }
+    }
 }
 
 impl PartialEq for Bytecode {
@@ -73,6 +92,7 @@ impl PartialEq for Bytecode {
         if self.functions != other.functions
             || self.entry_point != other.entry_point
             || self.native_declarations != other.native_declarations
+            || self.layouts != other.layouts
             || self.object_inits.len() != other.object_inits.len()
         {
             return false;

@@ -93,6 +93,7 @@ fn test_load_time_object_init_is_registered_at_startup() {
             ("Point".to_string(), Arc::new(RwLock::new(point))),
             ("Base".to_string(), Arc::clone(&base)),
         ],
+        layouts: None,
     };
 
     let original_bc = bc.clone();
@@ -172,6 +173,7 @@ fn test_array_and_simd_vector_execution() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm");
@@ -230,6 +232,7 @@ fn test_simd_string_execution() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm");
@@ -290,6 +293,7 @@ fn test_auto_vectorization_optimization_pass() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
     let mut vm = IonVM::new(bc).expect("init vm");
     let res = vm.run();
@@ -349,6 +353,7 @@ fn test_is_munchausen_single() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).unwrap();
@@ -417,6 +422,7 @@ fn test_w0() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).unwrap();
@@ -459,6 +465,7 @@ fn test_loop_to_simd_vectorization() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
     let mut vm = IonVM::new(bc).unwrap();
     let res = vm.run();
@@ -542,6 +549,7 @@ fn test_ffi_standard_library_execution() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).unwrap();
@@ -598,6 +606,7 @@ fn test_bitwise_and_shift_execution() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).unwrap();
@@ -652,6 +661,7 @@ fn test_bitwise_and_shift_jit() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new_with_options(bc, false, true).unwrap();
@@ -776,6 +786,7 @@ fn test_sieve_bitpacked_jit() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new_with_options(bc, false, true).unwrap();
@@ -861,6 +872,7 @@ fn test_fused_bit_opcodes_jit() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new_with_options(bc, false, true).unwrap();
@@ -1184,6 +1196,7 @@ fn test_ffi_in_spawned_processes() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm");
@@ -1236,6 +1249,7 @@ fn test_cpp_gtk_ffi_plugin_execution() {
             namespace: "gui".to_string(),
         }],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm with C++ GTK plugin");
@@ -1299,6 +1313,7 @@ fn test_rust_dylib_plugin_execution() {
             namespace: "rust_math".to_string(),
         }],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm with Rust dylib plugin");
@@ -1365,6 +1380,7 @@ fn test_c_fiber_yield_to_vm_execution() {
             namespace: "gui".to_string(),
         }],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm with C plugin for fiber yield test");
@@ -1516,6 +1532,7 @@ fn test_format_value_and_build_string_execution() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bytecode).unwrap();
@@ -1556,6 +1573,7 @@ fn test_format_value_char_specifier() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bytecode).unwrap();
@@ -1605,6 +1623,7 @@ fn test_match_pattern_array_decomposition_execution() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bytecode).unwrap();
@@ -1655,6 +1674,7 @@ fn test_match_pattern_range_and_literal_execution() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bytecode).unwrap();
@@ -1685,6 +1705,7 @@ fn test_pattern_serde_roundtrip() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut buf = Vec::new();
@@ -1879,6 +1900,7 @@ fn test_closure_make_env_and_captured_execution() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm");
@@ -1912,6 +1934,7 @@ fn test_wait_state_receive_timeout_expiration() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm");
@@ -1973,6 +1996,7 @@ fn test_wait_state_receive_timeout_message_arrival() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm");
@@ -2074,6 +2098,7 @@ fn test_v4_lane_simd_execution() {
         entry_point: "main".to_string(),
         native_declarations: vec![],
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = IonVM::new(bc).expect("init vm");
@@ -2216,6 +2241,7 @@ fn test_jit_is_off_by_default() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let default_vm = IonVM::new(bytecode()).unwrap();

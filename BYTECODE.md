@@ -1,8 +1,8 @@
 # IonVM Bytecode Specification
 
 > **Specification Version:** 2.1  
-> **Total Opcodes:** 110 (`0` through `109`)  
-> **Dispatch Mechanism:** Direct Tail-Call Dispatch Table (`DISPATCH_TABLE: [HandlerFn; 110]`)
+> **Total Opcodes:** 163 (`0` through `162`)  
+> **Dispatch Mechanism:** Direct Tail-Call Dispatch Table (`DISPATCH_TABLE: [HandlerFn; OPCODE_COUNT]`)
 
 ---
 
@@ -29,6 +29,7 @@ Every instruction consists of an `Opcode` and zero or more operands (`OperandTyp
 - `Pattern(Pattern)`: Pattern matching specification.
 - `PayloadKeyList(Vec<String>)`: Enum payload property bindings.
 - `JumpTable(Vec<JumpCase>)`: Enum tag switch jump table (`[(tag, offset), ...]`).
+- `Type(Ty)`: A type, for `cast` (see section 5).
 
 ---
 
@@ -233,3 +234,49 @@ The bytecode file format is self-describing and supports forward/backward compat
   - Segment `bind_list`: `[tag: "bind_list"] [u64: reg index]`
   - Segment `wildcard_list`: `[tag: "wildcard_list"]`
 
+---
+
+## 5. Typed Files
+
+A compiler can write types into a file. The VM then checks the whole file before it runs any of it (`vmm/src/bytecode/verify.rs`), and refuses it with a message that names the function and instruction at fault. A file without types loads and runs as it always did, unchecked.
+
+### 5.1 Format
+1. The 8 bytes `IonVMbc\0`. No untyped file can start with them: read as a function count, they are far over the limit.
+2. `u64` format version, now `2`. The VM refuses any other version. Raise it when the format or the meaning of an instruction changes.
+3. The same contents as an untyped file (section 4).
+4. `u64` layout count, then each layout: name, `struct` or `enum`, `u64` member count, members. A struct member is a field name and its type. An enum member is a variant name, a `u64` count and its payload types.
+5. For each function, in order: a `bool` that says if it has types, then its parameter types, result type, `this` type, and one type per register. Lists start with a `u64` count. Bytecode functions must have types, and native functions must not.
+
+### 5.2 Types
+| Type | In the file | Holds |
+|---|---|---|
+| any | `any` | Any value. Native functions take and return it. |
+| nil, int, float, bool, text | `nil` `int` `float` `bool` `text` | One kind of value. |
+| [any] | `array` | A general array or a tuple. The VM doesn't record what its items are, so an item read from it is `any`. |
+| [int], [float] | `int_array` `float_array` | An unboxed array. |
+| struct or enum | `named`, `u64` layout number | An instance of that layout. |
+| function | `fn`, parameter types, result type | A function value with exactly those types. |
+
+### 5.3 What the checker proves
+- Each instruction gets operands of the types it needs, and each result fits the register it goes into. A register has one type for the whole function.
+- A register with a type is written before it is read, on every path. An `any` register starts as nil.
+- Jumps stay inside the function, and code never runs off its end.
+- Calls by name reach a function that exists, with the right arguments.
+- A struct is made with all its fields, and an enum with the payload of its variant.
+- Only the instructions with a rule in `verify::step` appear. The optimizer runs later and may use the rest.
+
+A value that can't be proved to have a type isn't a reason to refuse a file: the code keeps it in an `any` register and uses `cast` where it needs the type.
+
+### 5.4 What is checked while the program runs
+These end the process with an error:
+- a `cast` that finds another type
+- a call or spawn through a value, when the arguments or `this` don't fit the function
+- storing a value of another type in a struct field, through a value the checker knows nothing about
+- changing a type object. Types are locked once the program has loaded. Setting a method on one object is allowed.
+
+### 5.5 Instructions
+| Opcode | Mnemonic | Format | Description |
+|---|---|---|---|
+| 160 | `cast` | `Cast val, type, dst` | Copies `val` to `dst` if it has the type, or ends the process. |
+| 161 | `new_struct` | `NewStruct name, [regs], dst` | Makes a struct from the registers, in field order. |
+| 162 | `trap` | `Trap message` | Ends the process with a message. |

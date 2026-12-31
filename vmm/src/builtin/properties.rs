@@ -84,14 +84,25 @@ pub fn get_property(val: &Value, key: &str, _is_this: bool) -> Option<Value> {
     }
 }
 
-pub fn set_property(val: &Value, key: &str, new_val: Value, _is_this: bool) -> Result<(), &'static str> {
-    match val {
-        Value::Object(obj) => {
-            obj.write().unwrap().set_property(key, new_val, Protection::Writeable);
-            Ok(())
-        }
-        _ => Err("can only set properties on objects"),
+/// Store a property. Fails if a type object is locked or a typed field can't hold the value.
+/// Storing on anything but an object does nothing.
+pub fn set_property(val: &Value, key: &str, new_val: Value, _is_this: bool) -> Result<(), String> {
+    let Value::Object(obj) = val else {
+        return Ok(());
+    };
+    // Let go of the lock before looking at the new value, which can be this same object.
+    let (locked, layout) = {
+        let obj = obj.read().unwrap();
+        (obj.locked, obj.layout.clone())
+    };
+    if locked {
+        return Err(format!("can't change '{}' of a type while the program runs", key));
     }
+    if let Some(layout) = layout {
+        layout.check_write(key, &new_val)?;
+    }
+    obj.write().unwrap().set_property(key, new_val, Protection::Writeable);
+    Ok(())
 }
 
 #[cfg(test)]
