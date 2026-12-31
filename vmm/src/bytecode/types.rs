@@ -22,6 +22,9 @@ pub enum Ty {
     Array,
     IntArray,
     FloatArray,
+    /// Numbers that processes share. See `lang::shared`.
+    SharedInts,
+    SharedFloats,
     /// A struct or enum: an index into `Bytecode::layouts`.
     Named(u32),
     Fn(Arc<FnSig>),
@@ -128,7 +131,9 @@ impl Layout {
                 ty,
                 describe(value)
             )),
-            _ => Ok(()),
+            Some(_) => Ok(()),
+            // Layouts are fixed once a program has loaded.
+            None => Err(format!("'{}' has no field '{}'", self.name, name)),
         }
     }
 }
@@ -150,7 +155,9 @@ impl Ty {
             | (Ty::Text, Value::String(_))
             | (Ty::Array, Value::Array(_))
             | (Ty::IntArray, Value::IntArray(_))
-            | (Ty::FloatArray, Value::FloatArray(_)) => true,
+            | (Ty::FloatArray, Value::FloatArray(_))
+            | (Ty::SharedInts, Value::SharedInts(_))
+            | (Ty::SharedFloats, Value::SharedFloats(_)) => true,
             (Ty::Named(id), Value::Object(object)) => {
                 object.read().unwrap().layout.as_ref().is_some_and(|layout| layout.id == *id)
             }
@@ -176,6 +183,8 @@ impl fmt::Display for Ty {
             Ty::Array => write!(f, "[any]"),
             Ty::IntArray => write!(f, "[int]"),
             Ty::FloatArray => write!(f, "[float]"),
+            Ty::SharedInts => write!(f, "shared [int]"),
+            Ty::SharedFloats => write!(f, "shared [float]"),
             Ty::Named(id) => write!(f, "type#{}", id),
             Ty::Fn(sig) => {
                 write!(f, "fn(")?;
@@ -202,6 +211,8 @@ pub fn describe(value: &Value) -> String {
         Value::Array(_) => "[any]".to_string(),
         Value::IntArray(_) => "[int]".to_string(),
         Value::FloatArray(_) => "[float]".to_string(),
+        Value::SharedInts(_) => "shared [int]".to_string(),
+        Value::SharedFloats(_) => "shared [float]".to_string(),
         Value::V4Int(_) | Value::V4Float(_) | Value::V4Bool(_) => "vector".to_string(),
         Value::Function(_) => "function".to_string(),
         Value::Object(object) => match &object.read().unwrap().layout {

@@ -492,7 +492,16 @@ impl Rule<'_> {
                 let name = self.property(1)?;
                 let ty = match &object {
                     Ty::Named(id) => self.program.layouts[*id as usize].field(name).cloned(),
-                    Ty::Text | Ty::Array | Ty::IntArray | Ty::FloatArray if name == "length" => Some(Ty::Int),
+                    Ty::Text
+                    | Ty::Array
+                    | Ty::IntArray
+                    | Ty::FloatArray
+                    | Ty::SharedInts
+                    | Ty::SharedFloats
+                        if name == "length" =>
+                    {
+                        Some(Ty::Int)
+                    }
                     _ => None,
                 };
                 self.write(2, ty.unwrap_or(Ty::Any))
@@ -512,9 +521,14 @@ impl Rule<'_> {
             }
             Opcode::GetIndex => {
                 self.count(3)?;
-                self.read(0, Ty::Any)?;
+                let item = match self.read(0, Ty::Any)? {
+                    // A place outside the array ends the process, so there is always an item.
+                    Ty::IntArray | Ty::SharedInts => Ty::Int,
+                    Ty::FloatArray | Ty::SharedFloats => Ty::Float,
+                    _ => Ty::Any,
+                };
                 self.read(1, Ty::Any)?;
-                self.write(2, Ty::Any)
+                self.write(2, item)
             }
             Opcode::ArraySet => {
                 self.count(3)?;
@@ -522,6 +536,15 @@ impl Rule<'_> {
                     self.read(i, Ty::Any)?;
                 }
                 Ok(())
+            }
+            Opcode::Share => {
+                self.count(2)?;
+                let ty = match self.read(0, Ty::Any)? {
+                    Ty::IntArray => Ty::SharedInts,
+                    Ty::FloatArray => Ty::SharedFloats,
+                    other => return Err(format!("only an array of numbers can be shared, not {}", other)),
+                };
+                self.write(1, ty)
             }
             Opcode::ArrayLen => {
                 self.count(2)?;

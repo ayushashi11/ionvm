@@ -41,6 +41,12 @@ impl ToFfiValue for Value {
                     FfiValue::Array(vec![])
                 }
             }
+            Value::SharedInts(items) => {
+                FfiValue::Array((0..items.len()).map(|i| FfiValue::Integer(items.load(i) as i64)).collect())
+            }
+            Value::SharedFloats(items) => {
+                FfiValue::Array((0..items.len()).map(|i| FfiValue::Float(f64::from_bits(items.load(i)))).collect())
+            }
             Value::V4Int(arr) => FfiValue::Array(arr.iter().map(|&i| FfiValue::Integer(i)).collect()),
             Value::V4Float(arr) => FfiValue::Array(arr.iter().map(|&f| FfiValue::Float(f)).collect()),
             Value::V4Bool(arr) => FfiValue::Array(arr.iter().map(|&b| FfiValue::Boolean(b)).collect()),

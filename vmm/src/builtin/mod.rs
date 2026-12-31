@@ -1,4 +1,5 @@
 pub mod arithmetic;
+pub mod arrays;
 pub mod comparisons;
 pub mod ffi;
 pub mod io;
@@ -76,23 +77,12 @@ pub fn call_native_with_bytecode(
                     Value::Array(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
                     Value::IntArray(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
                     Value::FloatArray(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
+                    Value::SharedInts(items) | Value::SharedFloats(items) => Some(Value::Int(items.len() as i64)),
                     Value::String(s) => Some(Value::Int(s.len() as i64)),
                     _ => None,
                 }
             }
 
-        }
-        "push" => {
-            if args.len() >= 2 {
-                if let Value::Array(arr) = &args[0] {
-                    arr.write().unwrap().push(args[1].clone());
-                    Some(Value::Nil)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
         }
         "pop" => {
             if !args.is_empty() {

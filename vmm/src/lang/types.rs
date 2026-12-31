@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use crate::bytecode::instruction::Instruction;
 use crate::bytecode::types::{FnTypes, Layout, LayoutKind};
+use crate::lang::shared::Shared;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Protection {
@@ -225,6 +226,8 @@ pub enum Value {
     V4Int([i64; 4]) = 10,
     V4Float([f64; 4]) = 11,
     V4Bool([bool; 4]) = 12,
+    SharedInts(Shared) = 13,
+    SharedFloats(Shared) = 14,
 }
 
 
@@ -249,6 +252,7 @@ impl Value {
             (Value::V4Int(a), Value::V4Int(b)) => a == b,
             (Value::V4Float(a), Value::V4Float(b)) => a == b,
             (Value::V4Bool(a), Value::V4Bool(b)) => a == b,
+            (Value::SharedInts(a), Value::SharedInts(b)) | (Value::SharedFloats(a), Value::SharedFloats(b)) => a.is(b),
             (Value::Nil, Value::Nil) => true,
             _ => false,
         }
@@ -269,6 +273,7 @@ impl Value {
             Value::V4Int(v) => format!("[V4Int {:?}]", v),
             Value::V4Float(v) => format!("[V4Float {:?}]", v),
             Value::V4Bool(v) => format!("[V4Bool {:?}]", v),
+            Value::SharedInts(a) | Value::SharedFloats(a) => format!("[Shared len={}]", a.len()),
         }
     }
 }

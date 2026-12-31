@@ -5,9 +5,9 @@ pub mod executor;
 pub mod simd;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, Condvar};
+use std::sync::{Arc, Mutex, Condvar, RwLock};
 use crate::bytecode::instruction::{Bytecode, OperandType};
-use crate::lang::types::Value;
+use crate::lang::types::{Function, Value};
 use crate::native::NativeProgram;
 use crate::vm::frame::Frame;
 use crate::vm::process::{Process, ProcessState, WaitReason, WaitState};
@@ -57,19 +57,36 @@ fn new_process(
 }
 
 impl Scheduler {
+    /// Start a process that calls a function by name. The caller must not keep using `args`.
     pub fn spawn_process(&self, func_name: &str, args: Vec<Value>) -> Result<usize, String> {
+        self.spawn(func_name, None, args)
+    }
+
+    /// Start a process. `function` is the value it was started from, if there is one: it holds what
+    /// a closure captured and the object that a method belongs to.
+    pub(crate) fn spawn(
+        &self,
+        func_name: &str,
+        function: Option<Arc<RwLock<Function>>>,
+        args: Vec<Value>,
+    ) -> Result<usize, String> {
         let fn_idx = self
             .function_indices
             .get(func_name)
             .copied()
             .ok_or_else(|| format!("function '{}' not found", func_name))?;
         if let Some(types) = &self.bytecode.functions[fn_idx].types {
-            types.check_call(func_name, &Value::Nil, &args)?;
+            let this = function.as_ref().and_then(|function| function.read().unwrap().bound_this.clone());
+            types.check_call(func_name, &this.unwrap_or(Value::Nil), &args)?;
         }
 
         let mut state = self.state.lock().unwrap();
         let pid = state.next_pid;
-        let proc = new_process(pid, &self.bytecode, self.native.as_ref(), fn_idx, args)?;
+        let mut proc = new_process(pid, &self.bytecode, self.native.as_ref(), fn_idx, args)?;
+        if let (Some(frame), Some(function)) = (proc.frame_stack.last_mut(), function) {
+            frame.closure_env = function.read().unwrap().closure_env.clone();
+            frame.bound_function = Some(function);
+        }
         state.next_pid += 1;
 
         state.active_processes += 1;

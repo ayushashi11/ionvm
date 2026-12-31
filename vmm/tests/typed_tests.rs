@@ -532,8 +532,8 @@ fn a_field_keeps_its_type() {
     assert!(store("x", text("a")).unwrap_err().contains("field 'x' of 'Point' must be int, got text"));
     // The value can be the object itself.
     assert!(store("x", R(4)).is_err());
-    // A name outside the layout belongs to this one object.
-    assert_eq!(store("extra", int(2)), Ok(Value::Int(2)));
+    // Fields are fixed once a program has loaded.
+    assert!(store("extra", int(2)).unwrap_err().contains("'Point' has no field 'extra'"));
 }
 
 #[test]

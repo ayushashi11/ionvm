@@ -299,6 +299,7 @@ fn print_pattern_value<W: Write>(w: &mut W, value: &Value) -> io::Result<()> {
         Value::Function(function) => write!(w, "fn({})", function.read().unwrap().name),
         Value::Array(values) => write!(w, "array(len={})", values.read().unwrap().len()),
         Value::IntArray(values) => write!(w, "int_array(len={})", values.read().unwrap().len()),
+        Value::SharedInts(items) | Value::SharedFloats(items) => write!(w, "shared(len={})", items.len()),
         Value::FloatArray(values) => write!(w, "float_array(len={})", values.read().unwrap().len()),
         Value::V4Int(values) => write!(w, "v4int({:?})", values),
         Value::V4Float(values) => write!(w, "v4float({:?})", values),

@@ -70,12 +70,20 @@ pub fn get_property(val: &Value, key: &str, _is_this: bool) -> Option<Value> {
         },
         Value::IntArray(arr) => match key {
             "length" => Some(Value::Int(arr.read().unwrap().len() as i64)),
+            "push" => Some(native_bound_func("push", 1, val)),
             "pop" => Some(native_bound_func("pop", 0, val)),
             "get" => Some(native_bound_func("get", 1, val)),
             _ => None,
         },
+        Value::SharedInts(items) | Value::SharedFloats(items) => match key {
+            "length" => Some(Value::Int(items.len() as i64)),
+            "add" => Some(native_bound_func("shared_add", 2, val)),
+            "swap_if" => Some(native_bound_func("shared_swap_if", 3, val)),
+            _ => None,
+        },
         Value::FloatArray(arr) => match key {
             "length" => Some(Value::Int(arr.read().unwrap().len() as i64)),
+            "push" => Some(native_bound_func("push", 1, val)),
             "pop" => Some(native_bound_func("pop", 0, val)),
             "get" => Some(native_bound_func("get", 1, val)),
             _ => None,

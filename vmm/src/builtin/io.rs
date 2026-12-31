@@ -271,6 +271,20 @@ fn write_serialized_value<W: Write>(
             writer.write_all(b"]")
         }
 
+        Value::SharedInts(items) | Value::SharedFloats(items) => {
+            writer.write_all(b"[")?;
+            for i in 0..items.len() {
+                if i > 0 {
+                    writer.write_all(b", ")?;
+                }
+                match val {
+                    Value::SharedInts(_) => write!(writer, "{}", items.load(i) as i64)?,
+                    _ => write_float(writer, f64::from_bits(items.load(i)))?,
+                }
+            }
+            writer.write_all(b"]")
+        }
+
         Value::V4Int(array) => {
             writer.write_all(b"[")?;
             for (i, item) in array.iter().enumerate() {

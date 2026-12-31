@@ -212,9 +212,11 @@ pub enum Opcode {
     NewStruct,
     /// `message`: end the process.
     Trap,
+    /// `array, dst`: copy an array of numbers into a new shared array.
+    Share,
 }
 
-pub const OPCODE_COUNT: usize = Opcode::Trap as usize + 1;
+pub const OPCODE_COUNT: usize = Opcode::Share as usize + 1;
 
 impl Opcode {
     pub fn as_str(&self) -> &'static str {
@@ -382,6 +384,7 @@ impl Opcode {
             Opcode::Cast => "cast",
             Opcode::NewStruct => "new_struct",
             Opcode::Trap => "trap",
+            Opcode::Share => "share",
         }
     }
 
@@ -550,6 +553,7 @@ impl Opcode {
             "cast" => Some(Opcode::Cast),
             "new_struct" => Some(Opcode::NewStruct),
             "trap" => Some(Opcode::Trap),
+            "share" => Some(Opcode::Share),
             _ => None,
         }
     }
