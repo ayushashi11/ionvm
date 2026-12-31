@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::bytecode::instruction::{Instruction, OperandType};
 use crate::bytecode::opcode::Opcode;
+use crate::bytecode::types::Ty;
 use crate::lang::types::{Function, ValType, Value};
 
 // The analysis stores a type-state snapshot at each instruction. If the product
@@ -493,6 +494,20 @@ pub(super) fn infer_instruction_write(
         Opcode::VExtractI => Some((is_register(ops.get(2))?, ValType::Int)),
         Opcode::VSumI => Some((is_register(ops.get(1))?, ValType::Int)),
         Opcode::VSumF | Opcode::VDotF => Some((is_register(ops.get(1))?, ValType::Float)),
+        Opcode::Cast => {
+            let ty = match ops.get(1) {
+                Some(OperandType::Type(Ty::Int)) => ValType::Int,
+                Some(OperandType::Type(Ty::Float)) => ValType::Float,
+                Some(OperandType::Type(Ty::Bool)) => ValType::Bool,
+                Some(OperandType::Type(Ty::Text)) => ValType::String,
+                Some(OperandType::Type(Ty::Array)) => ValType::Array,
+                Some(OperandType::Type(Ty::IntArray)) => ValType::IntArray,
+                Some(OperandType::Type(Ty::FloatArray)) => ValType::FloatArray,
+                _ => ValType::Unknown,
+            };
+            Some((is_register(ops.get(2))?, ty))
+        }
+        Opcode::NewStruct => Some((is_register(ops.get(2))?, ValType::Unknown)),
         _ => None,
     }
 }
@@ -518,6 +533,7 @@ pub(super) fn preserves_register_types_without_writes(op: Opcode) -> bool {
             | Opcode::ETagJmpRC
             | Opcode::ETagSwitch
             | Opcode::Ret
+            | Opcode::Trap
             | Opcode::Nop
             | Opcode::SetProp
             | Opcode::ArrayPush
@@ -955,7 +971,7 @@ pub(super) fn instruction_written_registers(inst: &Instruction) -> Vec<usize> {
             Opcode::LoadConst | Opcode::ArrayLen | Opcode::SToIntRR | Opcode::SUpperRR | Opcode::SLowerRR | Opcode::Neg | Opcode::Not => {
                 if let Some(OperandType::Register(r)) = inst.operands.get(1) { out.push(*r); }
             }
-            Opcode::SSliceRRR => {
+            Opcode::SSliceRRR | Opcode::Cast | Opcode::NewStruct => {
                 if let Some(OperandType::Register(r)) = inst.operands.get(2) { out.push(*r); }
             }
             Opcode::SSliceRRRR => {

@@ -140,6 +140,9 @@ impl<'a> VmFfiContext<'a> {
                         FfiError::RuntimeError("enum result object lock poisoned".to_string())
                     })?;
                     object.prototype = Some(Arc::clone(prototype));
+                    if let Some(layout) = bytecode.layout(&enum_name) {
+                        object.attach_layout(layout);
+                    }
                     for tag in ["@", "@@"] {
                         if let Some(property) = object.properties.get_mut(tag) {
                             property.protection = Protection::Readonly;

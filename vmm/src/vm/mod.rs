@@ -41,6 +41,9 @@ impl Scheduler {
             .get(func_name)
             .copied()
             .ok_or_else(|| format!("function '{}' not found", func_name))?;
+        if let Some(types) = &self.bytecode.functions[fn_idx].types {
+            types.check_call(func_name, &Value::Nil, &args)?;
+        }
 
         let mut state = self.state.lock().unwrap();
         let pid = state.next_pid;
@@ -256,6 +259,13 @@ impl IonVM {
 
         let mut function_indices = HashMap::new();
         let mut main_idx = None;
+
+        crate::bytecode::verify::verify(&bytecode).map_err(|e| format!("Bytecode refused: {}", e))?;
+        if bytecode.layouts.is_some() {
+            for (_, object) in &bytecode.object_inits {
+                object.write().unwrap().locked = true;
+            }
+        }
 
         optimizer::optimize_bytecode(&mut bytecode);
 

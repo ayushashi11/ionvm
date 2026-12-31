@@ -217,6 +217,7 @@ fn main() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let f = File::create("/tmp/bench_munchausen_10m.bin").expect("create file");
@@ -234,6 +235,7 @@ fn main() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let f_stub = File::create("/tmp/bench_munchausen_10m_with_stub.bin").expect("create file");
@@ -249,6 +251,7 @@ fn main() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
     let f_sieve = File::create("sieve_10m.bin").expect("create sieve binary");
     let mut writer_sieve = BufWriter::new(f_sieve);
@@ -261,6 +264,7 @@ fn main() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
     let f_sieve = File::create("sieve_50m.bin").expect("create sieve binary");
     let mut writer_sieve = BufWriter::new(f_sieve);
@@ -273,6 +277,7 @@ fn main() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
     let f_sieve = File::create("sieve_100m.bin").expect("create sieve binary");
     let mut writer_sieve = BufWriter::new(f_sieve);
@@ -287,6 +292,7 @@ fn main() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
     let f_mandel = File::create("mandelbrot.bin").expect("create mandelbrot binary");
     let mut writer_mandel = BufWriter::new(f_mandel);
@@ -825,6 +831,7 @@ fn test_single_munch() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = vmm::vm::IonVM::new(bc_stub).unwrap();
@@ -872,6 +879,7 @@ fn test_mandel_render() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut vm = vmm::vm::IonVM::new(bc).unwrap();
@@ -940,6 +948,7 @@ fn test_mandel_high_res() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let t0 = std::time::Instant::now();

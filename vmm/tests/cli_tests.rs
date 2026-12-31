@@ -90,6 +90,7 @@ fn test_cli_missing_main() {
         entry_point: "main".to_string(),
         native_declarations: Vec::new(),
         object_inits: vec![],
+        layouts: None,
     };
 
     let mut file = std::fs::File::create(&bc_path).expect("create file");
