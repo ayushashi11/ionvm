@@ -406,6 +406,20 @@ impl Rule<'_> {
                 self.count(1)?;
                 self.write(0, Ty::Any)
             }
+            Opcode::RecvStart | Opcode::RecvNext | Opcode::RecvTake => self.count(0),
+            Opcode::RecvHas => {
+                self.count(1)?;
+                self.write(0, Ty::Bool)
+            }
+            Opcode::RecvPeek => {
+                self.count(1)?;
+                self.write(0, Ty::Any)
+            }
+            Opcode::RecvWait => {
+                self.count(2)?;
+                self.read(0, Ty::Any)?;
+                self.write(1, Ty::Bool)
+            }
             Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Rem => {
                 self.count(3)?;
                 let left = self.read(0, Ty::Any)?;

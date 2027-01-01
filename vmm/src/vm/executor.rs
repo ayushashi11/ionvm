@@ -249,6 +249,19 @@ fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
         let Some(call) = &mut ctx.process.native else {
             return Some(ExecutionResult::Error("no native call to run".to_string()));
         };
+        if let Some(after) = call.scan_waiting {
+            let timed_out = match ctx.process.recv_wait(after) {
+                crate::vm::process::ScanWait::Look => false,
+                crate::vm::process::ScanWait::TimedOut => true,
+                crate::vm::process::ScanWait::Wait(timeout) => return Some(recv_wait_state(timeout)),
+            };
+            let call = ctx.process.native.as_mut().unwrap();
+            call.scan_waiting = None;
+            if let Err(message) = call.give(program, ctx.bytecode, &Value::Bool(timed_out), &Ty::Bool, "recv_wait") {
+                return Some(ExecutionResult::Error(message));
+            }
+            continue;
+        }
         if call.receiving {
             let Some(message) = ctx.process.mailbox.pop_front() else {
                 return Some(wait_for_message());
@@ -328,6 +341,42 @@ fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
             Need::Receive => {
                 ctx.process.native.as_mut().unwrap().receiving = true;
                 continue;
+            }
+            Need::Mailbox { op, args } => {
+                use crate::native::MailboxOp;
+                match op {
+                    MailboxOp::Start => {
+                        ctx.process.recv_start();
+                        (Value::Nil, Ty::Nil)
+                    }
+                    MailboxOp::Has => (Value::Bool(ctx.process.recv_has()), Ty::Bool),
+                    MailboxOp::Peek => match ctx.process.recv_peek() {
+                        Some(message) => (message, Ty::Any),
+                        None => {
+                            ctx.process.native = None;
+                            return Some(ExecutionResult::Error("IonVM bug: recv_peek with no message at the mark".to_string()));
+                        }
+                    },
+                    MailboxOp::Next => {
+                        ctx.process.recv_next();
+                        (Value::Nil, Ty::Nil)
+                    }
+                    MailboxOp::Take => {
+                        ctx.process.recv_take();
+                        (Value::Nil, Ty::Nil)
+                    }
+                    MailboxOp::Wait => {
+                        let after = match recv_after(args.first().unwrap_or(&Value::Nil)) {
+                            Ok(after) => after,
+                            Err(message) => {
+                                ctx.process.native = None;
+                                return Some(ExecutionResult::Error(message));
+                            }
+                        };
+                        ctx.process.native.as_mut().unwrap().scan_waiting = Some(after);
+                        continue;
+                    }
+                }
             }
         };
         let call = ctx.process.native.as_mut().unwrap();
@@ -5681,6 +5730,86 @@ fn op_share<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
 }
 
 
+// ---- Selective receive: the mailbox loop that `receive:` compiles to (model: IonReceive.lean) ----
+
+fn recv_done<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+    become fetch_and_dispatch(ctx);
+}
+
+fn op_recv_start<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    ctx.process.recv_start();
+    become recv_done(ctx);
+}
+
+fn op_recv_has<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    let has = ctx.process.recv_has();
+    let frame = ctx.process.frame_stack.last().unwrap();
+    let dst = ctx.bytecode.functions[frame.function_index].instructions[frame.pc].operands[0].clone();
+    save_value_to_operand(ctx.process, &dst, Value::Bool(has));
+    become recv_done(ctx);
+}
+
+fn op_recv_peek<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    let Some(message) = ctx.process.recv_peek() else {
+        return ExecutionResult::Error("IonVM bug: recv_peek with no message at the mark".to_string());
+    };
+    let frame = ctx.process.frame_stack.last().unwrap();
+    let dst = ctx.bytecode.functions[frame.function_index].instructions[frame.pc].operands[0].clone();
+    save_value_to_operand(ctx.process, &dst, message);
+    become recv_done(ctx);
+}
+
+fn op_recv_next<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    ctx.process.recv_next();
+    ctx.process.reductions = ctx.process.reductions.saturating_sub(1);
+    become recv_done(ctx);
+}
+
+fn op_recv_take<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    if ctx.process.recv_take().is_none() {
+        return ExecutionResult::Error("IonVM bug: recv_take with no message at the mark".to_string());
+    }
+    ctx.process.reductions = ctx.process.reductions.saturating_sub(1);
+    become recv_done(ctx);
+}
+
+/// The `after` operand of `recv_wait`: milliseconds, or nil for no limit.
+pub(crate) fn recv_after(value: &Value) -> Result<Option<i64>, String> {
+    match value {
+        Value::Nil => Ok(None),
+        Value::Int(ms) => Ok(Some(*ms)),
+        other => Err(format!("'after' takes an int of milliseconds, got {}", describe(other))),
+    }
+}
+
+fn op_recv_wait<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
+    let frame = ctx.process.frame_stack.last().unwrap();
+    let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
+    let after = match recv_after(&resolve_operand(ctx.bytecode, ctx.process, &inst.operands[0])) {
+        Ok(after) => after,
+        Err(message) => return ExecutionResult::Error(message),
+    };
+    let dst = inst.operands[1].clone();
+    match ctx.process.recv_wait(after) {
+        crate::vm::process::ScanWait::Look => save_value_to_operand(ctx.process, &dst, Value::Bool(false)),
+        crate::vm::process::ScanWait::TimedOut => save_value_to_operand(ctx.process, &dst, Value::Bool(true)),
+        // Runs again when woken.
+        crate::vm::process::ScanWait::Wait(timeout) => return recv_wait_state(timeout),
+    }
+    become recv_done(ctx);
+}
+
+pub(crate) fn recv_wait_state(timeout: Option<std::time::Duration>) -> ExecutionResult {
+    ExecutionResult::Wait(Box::new(WaitState {
+        wait_id: 0,
+        reason: crate::vm::process::WaitReason::Scan,
+        timeout,
+        dst_reg: None,
+        timeout_val: None,
+    }))
+}
+
 fn op_trap<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
     let frame = ctx.process.frame_stack.last().unwrap();
     let inst = &ctx.bytecode.functions[frame.function_index].instructions[frame.pc];
@@ -5883,4 +6012,10 @@ pub static DISPATCH_TABLE: [HandlerFn; OPCODE_COUNT] = [
     op_new_struct,  // 161: NewStruct
     op_trap,  // 162: Trap
     op_share,  // 163: Share
+    op_recv_start,  // 164: RecvStart
+    op_recv_has,  // 165: RecvHas
+    op_recv_peek,  // 166: RecvPeek
+    op_recv_next,  // 167: RecvNext
+    op_recv_take,  // 168: RecvTake
+    op_recv_wait,  // 169: RecvWait
 ];

@@ -76,6 +76,25 @@ pub(super) enum Help {
     Spawn,
     /// Take the next message, and wait for one if there is none. Handed to the VM like `Call`.
     Receive,
+    /// A step of a selective receive: `extra` is a `MailboxOp`. Handed to the VM like `Call`.
+    Mailbox,
+}
+
+/// The steps of a selective receive, as `Help::Mailbox` names them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MailboxOp {
+    Start,
+    Has,
+    Peek,
+    Next,
+    Take,
+    /// `after`
+    Wait,
+}
+
+impl MailboxOp {
+    pub(crate) const ALL: [MailboxOp; 6] =
+        [MailboxOp::Start, MailboxOp::Has, MailboxOp::Peek, MailboxOp::Next, MailboxOp::Take, MailboxOp::Wait];
 }
 
 /// The instructions of `Help::Binary`.
@@ -85,12 +104,12 @@ pub(super) const BINARY: [Opcode; 11] = [Add, Sub, Mul, Div, Rem, Lt, Le, Gt, Ge
 pub(super) const MISSING: u64 = 5;
 
 impl Help {
-    const ALL: [Help; 28] = {
+    const ALL: [Help; 29] = {
         use Help::*;
         [
             Collect, NewArray, Constant, Binary, Not, Equal, Text, Format, Builtin, Push, Pop, Get, Index,
             SetIndex, Length, Field, Find, SetField, NewRecord, Share, SharedAdd, SwapIf, Admits, BadCall,
-            Call, Send, Spawn, Receive,
+            Call, Send, Spawn, Receive, Mailbox,
         ]
     };
 }
@@ -291,7 +310,7 @@ impl Machine<'_> {
                     let runtime = self.runtime;
                     Any::bool(self.admits(first, &runtime.types[extra as usize]))
                 }
-                Help::Call | Help::Send | Help::Spawn | Help::Receive => return Err("IonVM bug: a request for the VM wasn't handed over".to_string()),
+                Help::Call | Help::Send | Help::Spawn | Help::Receive | Help::Mailbox => return Err("IonVM bug: a request for the VM wasn't handed over".to_string()),
                 Help::BadCall => {
                     if first.kind() != FUNCTION {
                         return Err("callee not callable".to_string());
