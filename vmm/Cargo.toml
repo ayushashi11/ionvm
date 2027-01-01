@@ -32,7 +32,6 @@ path = "src/bin/bench_sieve.rs"
 libc = "0.2"
 num-complex = "0.4.6"
 vm-ffi = { path = "../vm-ffi" }
-zip = "0.6"
 thiserror = "2.0"
 anyhow = "1.0"
 inkwell = { version = "0.10.0", features = ["llvm22-1"] }
