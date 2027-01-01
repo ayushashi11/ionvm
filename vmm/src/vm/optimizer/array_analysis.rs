@@ -1,13 +1,12 @@
 //! Array aliasing, mutability, provenance, and safety proofs for vectorization.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use crate::bytecode::instruction::{Bytecode, Instruction, OperandType};
 use crate::bytecode::opcode::Opcode;
 use crate::lang::types::{Function, ValType, Value};
 use crate::optimizer::direct_callee_name;
 use super::analysis::*;
-use super::loop_transforms::*;
 
 // Whole-bytecode proof that an IntArray argument is immutable for the lifetime
 // of every directly-visible use. The analysis intentionally rejects escaped
@@ -303,6 +302,8 @@ pub(super) fn array_argument_origins_are_safe(
         }
     }
 
+    // The last four parameters are only handed on to the recursive calls for now.
+    #[allow(unused_variables)]
     fn local_array_lifetime_is_safe(
         bytecode: &Bytecode,
         returns: &HashMap<String, ValType>,

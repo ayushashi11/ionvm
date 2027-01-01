@@ -293,7 +293,7 @@ impl Machine<'_> {
                         Any { tag: INT, payload: item.fetch_add(n.payload, SeqCst) }
                     } else {
                         let add = |bits| Some((f64::from_bits(bits) + f64::from_bits(n.payload)).to_bits());
-                        let old = item.fetch_update(SeqCst, SeqCst, add).unwrap_or_default();
+                        let old = item.try_update(SeqCst, SeqCst, add).unwrap_or_default();
                         Any { tag: FLOAT, payload: old }
                     }
                 }
