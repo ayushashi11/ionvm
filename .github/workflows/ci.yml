@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -51,4 +54,4 @@ jobs:
       # cli_tests runs target/debug/ionvm, which cargo builds for the tests.
       # vm_tests and plugin_tests build their C, C++ and Rust plugins with cc, c++ and cargo.
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast

@@ -1,13 +1,9 @@
 use std::process::Command;
 
 fn ionvm_bin_path() -> std::path::PathBuf {
-    let mut path = std::env::current_exe().expect("test binary path");
-    path.pop(); // pop test binary name
-    if path.ends_with("deps") {
-        path.pop(); // pop deps
-    }
-    path.push("ionvm");
-    path
+    // Cargo builds the ionvm binary for integration tests and gives its path here,
+    // wherever its build directory puts the test binaries.
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_ionvm"))
 }
 
 #[test]
