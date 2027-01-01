@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  LLVM_VERSION: "22"
+  # inkwell's llvm22-1 feature builds llvm-sys 221, which looks here for LLVM.
+  LLVM_SYS_221_PREFIX: /usr/lib/llvm-22
+
+jobs:
+  test:
+    name: cargo test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # vmm and vm-ffi use nightly features (explicit_tail_calls, coroutines).
+      # A committed rust-toolchain.toml wins; otherwise use the latest nightly.
+      - name: Install Rust
+        run: |
+          if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ]; then
+            rustup toolchain install
+          else
+            rustup toolchain install nightly --profile minimal
+            rustup default nightly
+          fi
+          rustc -vV
+
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-${LLVM_VERSION} main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y llvm-${LLVM_VERSION}-dev libpolly-${LLVM_VERSION}-dev libzstd-dev zlib1g-dev
+          "${LLVM_SYS_221_PREFIX}/bin/llvm-config" --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --all-targets
+
+      # cli_tests runs target/debug/ionvm, which cargo builds for the tests.
+      # vm_tests and plugin_tests build their C, C++ and Rust plugins with cc, c++ and cargo.
+      - name: Test
+        run: cargo test --workspace --no-fail-fast

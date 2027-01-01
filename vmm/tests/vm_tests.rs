@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::BufReader;
 use std::sync::{Arc, RwLock};
 use vmm::bytecode::instruction::{Bytecode, Instruction, OperandType};
 use vmm::bytecode::opcode::Opcode;
@@ -8,41 +6,133 @@ use vmm::jit::translator::compile_function_with_ir;
 use vmm::lang::types::{ArrayPattern, Function, FunctionType, ListSegment, Pattern, Value};
 use vmm::vm::IonVM;
 
-#[test]
-fn test_enum_execution() {
-    let file = File::open("/home/top-d/vm/test_enum.bin").expect("open test_enum.bin");
-    let mut reader = BufReader::new(file);
-    let bc = read_bytecode(&mut reader).expect("deserialize");
+// These four programs used to be read from .bin files outside the repository. They are built here
+// and written to bytes with `write_bytecode`, so each still goes through a file's bytes before it runs.
+
+/// A program as the VM gets it from a file: written with `write_bytecode` and read back.
+fn from_file(bc: &Bytecode) -> Bytecode {
+    let mut bytes = Vec::new();
+    write_bytecode(&mut bytes, bc).expect("serialize");
+    read_bytecode(&mut bytes.as_slice()).expect("deserialize")
+}
+
+fn only_main(instructions: Vec<Instruction>, registers: usize) -> Bytecode {
+    Bytecode {
+        functions: vec![Function::new("main".to_string(), instructions, registers, 0, FunctionType::Regular)],
+        entry_point: "main".to_string(),
+        native_declarations: Vec::new(),
+        object_inits: vec![],
+        layouts: None,
+    }
+}
+
+/// What `main` returns.
+fn run_main(bc: Bytecode) -> Value {
     let mut vm = IonVM::new(bc).expect("init vm");
     let res = vm.run();
     assert!(res.is_ok(), "VM execution failed: {:?}", res);
+    vm.entrypoint_return().expect("main returned")
+}
+
+/// Makes `Shape::Circle(2.0)` as the compiler does, an object tagged with its variant, then matches
+/// it against `Square(_)` and `Circle(r)` and returns `r`.
+fn enum_program() -> Bytecode {
+    use OperandType::{Constant, Offset, Property, Register};
+    let text = |s: &str| Constant(Value::String(s.to_string()));
+    let variant = |name: &str, payload: Pattern| {
+        Pattern::Object(vec![("@@".to_string(), Pattern::Literal(Value::String(name.to_string()))), ("0".to_string(), payload)])
+    };
+    only_main(
+        vec![
+            Instruction::new(Opcode::NewObject, vec![Register(0)]),
+            Instruction::new(Opcode::SetProp, vec![Register(0), Property("@".to_string()), text("Shape")]),
+            Instruction::new(Opcode::SetProp, vec![Register(0), Property("@@".to_string()), text("Circle")]),
+            Instruction::new(Opcode::SetProp, vec![Register(0), Property("0".to_string()), Constant(Value::Float(2.0))]),
+            // 4: Square(_) goes to 8, Circle(r) to 7.
+            Instruction::new(Opcode::Match, vec![Register(0), OperandType::Pattern(variant("Square", Pattern::Wildcard)), Offset(4)]),
+            Instruction::new(Opcode::Match, vec![Register(0), OperandType::Pattern(variant("Circle", Pattern::Bind(1))), Offset(2)]),
+            Instruction::new(Opcode::Ret, vec![text("no variant matched")]),
+            Instruction::new(Opcode::Ret, vec![Register(1)]),
+            Instruction::new(Opcode::Ret, vec![text("matched the wrong variant")]),
+        ],
+        4,
+    )
+}
+
+/// The sum of 1/k² for k from 1 to 1000.
+fn float_program() -> Bytecode {
+    use OperandType::{Constant, Offset, Register};
+    let float = |n: f64| Constant(Value::Float(n));
+    only_main(
+        vec![
+            Instruction::new(Opcode::LoadConst, vec![float(0.0), Register(0)]),
+            Instruction::new(Opcode::LoadConst, vec![float(1.0), Register(1)]),
+            // 2: the loop
+            Instruction::new(Opcode::FMulRRR, vec![Register(1), Register(1), Register(2)]),
+            Instruction::new(Opcode::Div, vec![float(1.0), Register(2), Register(3)]),
+            Instruction::new(Opcode::FAddRRR, vec![Register(0), Register(3), Register(0)]),
+            Instruction::new(Opcode::Add, vec![Register(1), float(1.0), Register(1)]),
+            Instruction::new(Opcode::Le, vec![Register(1), float(1000.0), Register(4)]),
+            Instruction::new(Opcode::JumpTrue, vec![Register(4), Offset(-5)]),
+            Instruction::new(Opcode::Ret, vec![Register(0)]),
+        ],
+        5,
+    )
+}
+
+/// The sum of the Munchausen numbers up to 5000, 1 and 3435, with the typed integer jumps.
+fn munchausen_fast_program() -> Bytecode {
+    use OperandType::{Constant, Offset, Register};
+    let int = |n: i64| Constant(Value::Int(n));
+    // d^d for each digit, with 0^0 taken as 0.
+    let powers = Value::IntArray(Arc::new(RwLock::new(vec![0, 1, 4, 27, 256, 3125, 46656, 823543, 16777216, 387420489])));
+    only_main(
+        vec![
+            Instruction::new(Opcode::LoadConst, vec![Constant(powers), Register(7)]),
+            Instruction::new(Opcode::LoadConst, vec![int(1), Register(0)]),
+            Instruction::new(Opcode::LoadConst, vec![int(0), Register(5)]),
+            // 3: for each n in r0, r2 = the sum of its digits' powers
+            Instruction::new(Opcode::LoadConst, vec![Register(0), Register(1)]),
+            Instruction::new(Opcode::LoadConst, vec![int(0), Register(2)]),
+            // 5: for each digit
+            Instruction::new(Opcode::Rem, vec![Register(1), int(10), Register(3)]),
+            Instruction::new(Opcode::GetIndex, vec![Register(7), Register(3), Register(4)]),
+            Instruction::new(Opcode::Add, vec![Register(2), Register(4), Register(2)]),
+            Instruction::new(Opcode::IGtJmpRR, vec![Register(2), Register(0), Offset(6)]),
+            Instruction::new(Opcode::Div, vec![Register(1), int(10), Register(1)]),
+            Instruction::new(Opcode::IGtJmpRC, vec![Register(1), int(0), Offset(-5)]),
+            Instruction::new(Opcode::Eq, vec![Register(2), Register(0), Register(6)]),
+            Instruction::new(Opcode::JumpFalse, vec![Register(6), Offset(2)]),
+            Instruction::new(Opcode::Add, vec![Register(5), Register(0), Register(5)]),
+            // 14: the next n
+            Instruction::new(Opcode::IAddRCR, vec![Register(0), int(1), Register(0)]),
+            Instruction::new(Opcode::IGtJmpRC, vec![Register(0), int(5000), Offset(2)]),
+            Instruction::new(Opcode::Jump, vec![Offset(-13)]),
+            Instruction::new(Opcode::Ret, vec![Register(5)]),
+        ],
+        8,
+    )
+}
+
+#[test]
+fn test_enum_execution() {
+    assert_eq!(run_main(from_file(&enum_program())), Value::Float(2.0));
 }
 
 #[test]
 fn test_float_execution() {
-    let file = File::open("/home/top-d/vm/test_float.bin").expect("open test_float.bin");
-    let mut reader = BufReader::new(file);
-    let bc = read_bytecode(&mut reader).expect("deserialize");
-    let mut vm = IonVM::new(bc).expect("init vm");
-    let res = vm.run();
-    assert!(res.is_ok(), "VM execution failed: {:?}", res);
+    let expected = (1..=1000).map(|k| 1.0 / (k as f64 * k as f64)).fold(0.0, |sum, term| sum + term);
+    assert_eq!(run_main(from_file(&float_program())), Value::Float(expected));
 }
 
 #[test]
 fn test_munchausen_fast_execution() {
-    let file = File::open("/home/top-d/vm/test_munchausen_fast.bin").expect("open test_munchausen_fast.bin");
-    let mut reader = BufReader::new(file);
-    let bc = read_bytecode(&mut reader).expect("deserialize");
-    let mut vm = IonVM::new(bc).expect("init vm");
-    let res = vm.run();
-    assert!(res.is_ok(), "VM execution failed: {:?}", res);
+    assert_eq!(run_main(from_file(&munchausen_fast_program())), Value::Int(1 + 3435));
 }
 
 #[test]
 fn test_serde_roundtrip() {
-    let file = File::open("/home/top-d/vm/test_enum.bin").expect("open test_enum.bin");
-    let mut reader = BufReader::new(file);
-    let bc = read_bytecode(&mut reader).expect("deserialize");
+    let bc = from_file(&enum_program());
 
     let mut buf = Vec::new();
     write_bytecode(&mut buf, &bc).expect("serialize");
