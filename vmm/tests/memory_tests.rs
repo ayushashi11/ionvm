@@ -17,6 +17,7 @@ use OperandType::{Argument, Captured, Offset, Register as R, RegisterList, This}
 const PAIR: Ty = Ty::Named(0);
 const TREE: Ty = Ty::Named(1);
 const OPTION: &str = "__ionvm.prelude.Option";
+const RESULT: &str = "__ionvm.prelude.Result";
 
 fn c(value: Value) -> OperandType {
     OperandType::Constant(value)
@@ -135,6 +136,7 @@ fn program(mut functions: Vec<Function>) -> Bytecode {
             type_object("Pair", Some(("bump", "Pair.bump"))),
             type_object("Tree", None),
             type_object(OPTION, None),
+            type_object(RESULT, None),
         ],
         layouts: Some(vec![
             layout(0, "Pair", LayoutKind::Struct(vec![
@@ -152,6 +154,10 @@ fn program(mut functions: Vec<Function>) -> Bytecode {
             layout(2, OPTION, LayoutKind::Enum(vec![
                 ("none".to_string(), vec![]),
                 ("some".to_string(), vec![Ty::Any]),
+            ])),
+            layout(3, RESULT, LayoutKind::Enum(vec![
+                ("ok".to_string(), vec![Ty::Any]),
+                ("err".to_string(), vec![Ty::Any]),
             ])),
         ]),
     }

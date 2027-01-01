@@ -42,7 +42,8 @@ pub(super) enum Help {
     Push,
     /// `array`: an option. `extra` is the id of the shape of `none`, and 65536 times that of `some`.
     Pop,
-    /// `array, index`: an option, or nil if the index isn't an int.
+    /// `array, index`: a result, or nil if the index isn't an int. `extra` is the id of the shape of
+    /// `err`, and 65536 times that of `ok`.
     Get,
     /// `array, index`: `array[index]`.
     Index,
@@ -76,6 +77,25 @@ pub(super) enum Help {
     Spawn,
     /// Take the next message, and wait for one if there is none. Handed to the VM like `Call`.
     Receive,
+    /// A step of a selective receive: `extra` is a `MailboxOp`. Handed to the VM like `Call`.
+    Mailbox,
+}
+
+/// The steps of a selective receive, as `Help::Mailbox` names them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MailboxOp {
+    Start,
+    Has,
+    Peek,
+    Next,
+    Take,
+    /// `after`
+    Wait,
+}
+
+impl MailboxOp {
+    pub(crate) const ALL: [MailboxOp; 6] =
+        [MailboxOp::Start, MailboxOp::Has, MailboxOp::Peek, MailboxOp::Next, MailboxOp::Take, MailboxOp::Wait];
 }
 
 /// The instructions of `Help::Binary`.
@@ -85,12 +105,12 @@ pub(super) const BINARY: [Opcode; 11] = [Add, Sub, Mul, Div, Rem, Lt, Le, Gt, Ge
 pub(super) const MISSING: u64 = 5;
 
 impl Help {
-    const ALL: [Help; 28] = {
+    const ALL: [Help; 29] = {
         use Help::*;
         [
             Collect, NewArray, Constant, Binary, Not, Equal, Text, Format, Builtin, Push, Pop, Get, Index,
             SetIndex, Length, Field, Find, SetField, NewRecord, Share, SharedAdd, SwapIf, Admits, BadCall,
-            Call, Send, Spawn, Receive,
+            Call, Send, Spawn, Receive, Mailbox,
         ]
     };
 }
@@ -159,6 +179,9 @@ impl Machine<'_> {
                     let runtime = self.runtime;
                     let name = &runtime.names[extra as usize];
                     let args: Vec<Value> = (0..self.count()).map(|i| self.export(self.arg_at(i))).collect();
+                    if name == "__fail" {
+                        return Err(crate::builtin::fail_message(&args));
+                    }
                     let result = call_native_with_bytecode(name, &args, Some(self.bytecode));
                     drop(args);
                     self.import(&result.unwrap_or(Value::Nil))
@@ -191,13 +214,26 @@ impl Machine<'_> {
                     if index.tag != INT {
                         return Ok(Any::NIL);
                     }
-                    self.reserve(OPTION_ROOM)?;
-                    let array = self.arg(0);
-                    let item = length_of(array).and_then(|length| {
-                        let index = usize::try_from(index.payload as i64).ok()?;
-                        (index < length).then(|| item_at(array.address().unwrap(), index))
-                    });
-                    self.option(extra, item)
+                    let at = index.payload as i64;
+                    let length = length_of(self.arg(0));
+                    let message = match length {
+                        Some(length) if usize::try_from(at).is_ok_and(|at| at < length) => None,
+                        Some(length) => Some(outside(at, length)),
+                        None => Some("not an array".to_string()),
+                    };
+                    match message {
+                        None => {
+                            self.reserve(OPTION_ROOM)?;
+                            let array = self.arg(0);
+                            let item = item_at(array.address().unwrap(), at as usize);
+                            self.result(extra, Ok(item))
+                        }
+                        Some(message) => {
+                            self.reserve(OPTION_ROOM + text_size(message.len()))?;
+                            let text = self.write_text(&[&message], message.len());
+                            self.result(extra, Err(text))
+                        }
+                    }
                 }
                 Help::Index => self.index(first, self.arg_at(1))?,
                 Help::SetIndex => {
@@ -274,7 +310,7 @@ impl Machine<'_> {
                         Any { tag: INT, payload: item.fetch_add(n.payload, SeqCst) }
                     } else {
                         let add = |bits| Some((f64::from_bits(bits) + f64::from_bits(n.payload)).to_bits());
-                        let old = item.fetch_update(SeqCst, SeqCst, add).unwrap_or_default();
+                        let old = item.try_update(SeqCst, SeqCst, add).unwrap_or_default();
                         Any { tag: FLOAT, payload: old }
                     }
                 }
@@ -291,7 +327,7 @@ impl Machine<'_> {
                     let runtime = self.runtime;
                     Any::bool(self.admits(first, &runtime.types[extra as usize]))
                 }
-                Help::Call | Help::Send | Help::Spawn | Help::Receive => return Err("IonVM bug: a request for the VM wasn't handed over".to_string()),
+                Help::Call | Help::Send | Help::Spawn | Help::Receive | Help::Mailbox => return Err("IonVM bug: a request for the VM wasn't handed over".to_string()),
                 Help::BadCall => {
                     if first.kind() != FUNCTION {
                         return Err("callee not callable".to_string());
@@ -459,6 +495,17 @@ impl Machine<'_> {
         if let Some(item) = item {
             unsafe { object.add(1).cast::<Any>().write(item) };
         }
+        Any::object(object)
+    }
+
+    /// Needs `OPTION_ROOM` reserved bytes. An error is a text that the last `reserve` didn't move.
+    unsafe fn result(&mut self, shapes: u32, item: Result<Any, Any>) -> Any {
+        let (shape, item) = match item {
+            Ok(item) => (shapes >> 16, item),
+            Err(error) => (shapes & 0xffff, error),
+        };
+        let object = self.alloc(header(OBJECT, shape), OPTION_ROOM);
+        unsafe { object.add(1).cast::<Any>().write(item) };
         Any::object(object)
     }
 

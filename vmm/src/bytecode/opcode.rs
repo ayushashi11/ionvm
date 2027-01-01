@@ -214,9 +214,24 @@ pub enum Opcode {
     Trap,
     /// `array, dst`: copy an array of numbers into a new shared array.
     Share,
+
+    // Selective receive (`receive:` with arms). See vm::process::Scan.
+    /// Look from the oldest message.
+    RecvStart,
+    /// `dst`: is there a message at the mark?
+    RecvHas,
+    /// `dst`: the message at the mark, which stays in the mailbox.
+    RecvPeek,
+    /// The message at the mark fits no arm: go on to the next one.
+    RecvNext,
+    /// The message at the mark fits an arm: take it out of the mailbox.
+    RecvTake,
+    /// `after, dst`: wait for a new message, then dst is false; or, if `after` milliseconds (nil:
+    /// no limit) have gone since the first wait, dst is true.
+    RecvWait,
 }
 
-pub const OPCODE_COUNT: usize = Opcode::Share as usize + 1;
+pub const OPCODE_COUNT: usize = Opcode::RecvWait as usize + 1;
 
 impl Opcode {
     pub fn as_str(&self) -> &'static str {
@@ -385,6 +400,12 @@ impl Opcode {
             Opcode::NewStruct => "new_struct",
             Opcode::Trap => "trap",
             Opcode::Share => "share",
+            Opcode::RecvStart => "recv_start",
+            Opcode::RecvHas => "recv_has",
+            Opcode::RecvPeek => "recv_peek",
+            Opcode::RecvNext => "recv_next",
+            Opcode::RecvTake => "recv_take",
+            Opcode::RecvWait => "recv_wait",
         }
     }
 
@@ -554,6 +575,12 @@ impl Opcode {
             "new_struct" => Some(Opcode::NewStruct),
             "trap" => Some(Opcode::Trap),
             "share" => Some(Opcode::Share),
+            "recv_start" => Some(Opcode::RecvStart),
+            "recv_has" => Some(Opcode::RecvHas),
+            "recv_peek" => Some(Opcode::RecvPeek),
+            "recv_next" => Some(Opcode::RecvNext),
+            "recv_take" => Some(Opcode::RecvTake),
+            "recv_wait" => Some(Opcode::RecvWait),
             _ => None,
         }
     }

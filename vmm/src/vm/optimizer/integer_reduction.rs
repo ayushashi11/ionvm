@@ -240,7 +240,7 @@ pub(super) fn build_integer_reduction_simd_prefix(
     ranges[induction] = Some(IntRange { lo: i128::from(start), hi: i128::from(limit - 1) });
     let mut defined_in_body = HashSet::<usize>::new();
     for inst in &body[..reduction_idx] {
-        let vector_opcode = reduction_vector_opcode(inst.opcode)?;
+        reduction_vector_opcode(inst.opcode)?;
         let a = inst.operands.first()?;
         let b = inst.operands.get(1)?;
         let dst = is_register(inst.operands.get(2))?;

@@ -20,7 +20,7 @@ use cranelift_jit::JITModule;
 use cranelift_module::Module;
 
 use super::compile::{Build, callable_signature, machine_types};
-use super::help::{BINARY, Help, MISSING};
+use super::help::{BINARY, Help, MISSING, MailboxOp};
 use super::plan::{Method, Plan, Unsupported};
 use super::shape::*;
 use super::{ARGS, Callable, Context, Failure, Free, Status, switch};
@@ -427,7 +427,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             // The rotation makes any other kind a huge number.
             let distance = self.b.ins().isub(header_word, first);
-            let distance = self.b.ins().rotr_imm(distance, 16);
+            let distance = self.b.ins().rotr_imm_s(distance, 16);
             let count = self.number(shapes.len() as i64);
             return self.b.ins().icmp(IntCC::UnsignedLessThan, distance, count);
         }
@@ -589,7 +589,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn item_address(&mut self, array: Ir, ty: &Ty, index: Ir) -> Ir {
         let shared = is_shared_type(ty);
         let items = self.b.ins().load(ir::I64, MEMORY, array, field(if shared { 8 } else { 16 }));
-        let offset = self.b.ins().ishl_imm(index, if *ty == Ty::Array { 4 } else { 3 });
+        let offset = self.b.ins().ishl_imm_s(index, if *ty == Ty::Array { 4 } else { 3 });
         self.b.ins().iadd(items, offset)
     }
 
@@ -968,6 +968,27 @@ impl<'a, 'b> Translator<'a, 'b> {
                 let message = self.ask(Help::Receive, 0, &[], &Ty::Any);
                 self.write(&ops[0], message)?;
             }
+            RecvStart | RecvNext | RecvTake => {
+                let op = match inst.opcode {
+                    RecvStart => MailboxOp::Start,
+                    RecvNext => MailboxOp::Next,
+                    _ => MailboxOp::Take,
+                };
+                self.help(Help::Mailbox, op as u32, &[]);
+            }
+            RecvHas => {
+                let has = self.ask(Help::Mailbox, MailboxOp::Has as u32, &[], &Ty::Bool);
+                self.write(&ops[0], has)?;
+            }
+            RecvPeek => {
+                let message = self.ask(Help::Mailbox, MailboxOp::Peek as u32, &[], &Ty::Any);
+                self.write(&ops[0], message)?;
+            }
+            RecvWait => {
+                let after = self.value(&ops[0])?;
+                let timed_out = self.ask(Help::Mailbox, MailboxOp::Wait as u32, &[after], &Ty::Bool);
+                self.write(&ops[1], timed_out)?;
+            }
             Spawn => {
                 let mut args = Vec::new();
                 let function = match &ops[0] {
@@ -1306,11 +1327,18 @@ impl<'a, 'b> Translator<'a, 'b> {
         let wrong_count = self.b.ins().icmp_imm_s(IntCC::NotEqual, params, args.len() as i64);
         refuse_if(self, wrong_count);
 
+        // Fill the refusal block now, so that every block is finished before the next one starts.
+        let go = self.b.create_block();
+        self.b.ins().jump(go, &[]);
+        self.b.switch_to_block(bad);
+        self.help(Help::BadCall, args.len() as u32, &[callee.clone()]);
+        self.never();
+        self.b.switch_to_block(go);
+
         let code = self.b.ins().load(ir::I64, MEMORY, entry, field(offset_of!(Callable, code)));
         let sig = callable_signature(self.module, args.len());
         let sig = self.b.import_signature(sig);
         let mut given = vec![self.context, function];
-        let count = args.len();
         for arg in args {
             let (tag, payload) = self.pair(arg);
             given.extend([tag, payload]);
@@ -1323,13 +1351,6 @@ impl<'a, 'b> Translator<'a, 'b> {
             Val::Ref(_, Ty::Fn(sig)) => self.unpack(result, &sig.ret),
             _ => result,
         };
-        // Cranelift wants each block ended before it switches to another, so the call's block jumps on.
-        let done = self.b.create_block();
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(bad);
-        self.help(Help::BadCall, count as u32, &[callee]);
-        self.never();
-        self.b.switch_to_block(done);
         Ok(result)
     }
 
@@ -1342,8 +1363,8 @@ impl<'a, 'b> Translator<'a, 'b> {
                 self.ask(Help::Pop, option, &args, &Ty::Any)
             }
             ("get", _) => {
-                let option = option(self)?;
-                self.ask(Help::Get, option, &args, &Ty::Any)
+                let result = self.build.result.ok_or("needs a Result type that the program doesn't have")?;
+                self.ask(Help::Get, result, &args, &Ty::Any)
             }
             ("shared_add", [Val::Ref(array, Ty::SharedInts), Val::Int(index), Val::Int(n)]) => {
                 let (index, n) = (*index, *n);
@@ -1440,7 +1461,7 @@ impl<'a, 'b> Translator<'a, 'b> {
                     let bits = self.b.ins().atomic_load(ir::I64, MEMORY, at);
                     return Ok(match field {
                         Ty::Float => Val::Float(self.b.ins().bitcast(ir::F64, MemFlagsData::new(), bits)),
-                        Ty::Bool => Val::Bool(self.b.ins().icmp_imm(IntCC::NotEqual, bits, 0)),
+                        Ty::Bool => Val::Bool(self.b.ins().icmp_imm_s(IntCC::NotEqual, bits, 0)),
                         _ => Val::Int(bits),
                     });
                 }
@@ -1482,7 +1503,7 @@ impl<'a, 'b> Translator<'a, 'b> {
         let block = self.b.ins().load(ir::I64, MEMORY, object, field(8));
         let first = self.b.ins().load(ir::I64, MEMORY, object, field(24));
         let word = self.b.ins().iadd_imm_s(first, place as i64);
-        let offset = self.b.ins().ishl_imm(word, 3);
+        let offset = self.b.ins().ishl_imm_s(word, 3);
         Some((self.b.ins().iadd(block, offset), item))
     }
 
@@ -1530,7 +1551,7 @@ impl<'a, 'b> Translator<'a, 'b> {
             }
             Ty::SharedBools => {
                 let bits = self.b.ins().atomic_load(ir::I64, MEMORY, at);
-                Val::Bool(self.b.ins().icmp_imm(IntCC::NotEqual, bits, 0))
+                Val::Bool(self.b.ins().icmp_imm_s(IntCC::NotEqual, bits, 0))
             }
             _ => self.load_slot(at, START, &item),
         }

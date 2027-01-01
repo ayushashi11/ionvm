@@ -11,6 +11,8 @@ pub mod vm;
 
 pub use builtin::*;
 pub use bytecode::*;
+// Both `bytecode` and `lang` have a `types` module; say which one `vmm::types` is.
+pub use bytecode::types;
 pub use error::*;
 pub use jit::*;
 pub use lang::*;

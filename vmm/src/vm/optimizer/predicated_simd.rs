@@ -7,7 +7,6 @@ use crate::bytecode::opcode::Opcode;
 use crate::lang::types::{Function, ValType, Value};
 
 use super::analysis::*;
-use super::array_analysis::*;
 use super::loop_transforms::*;
 use super::SIMD_WIDTH;
 
@@ -122,13 +121,6 @@ pub(super) fn predicated_loop_region(func: &Function, head: usize, back: usize) 
 
 pub(super) fn is_int_operand(op: &OperandType, state: &[ValType], args: &[ValType]) -> bool {
     operand_type_with_args(op, state, args) == ValType::Int
-}
-
-pub(super) fn is_int_register_operand(op: Option<&OperandType>, state: &[ValType]) -> bool {
-    match op {
-        Some(OperandType::Register(r)) => state.get(*r).copied() == Some(ValType::Int),
-        _ => false,
-    }
 }
 
 pub(super) fn typed_int_operand_compatible(

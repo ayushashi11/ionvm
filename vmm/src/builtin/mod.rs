@@ -24,6 +24,14 @@ pub fn call_native_with_bytecode(
 ) -> Option<Value> {
     if name == "get" {
         if let (Some(bytecode), [array, Value::Int(index)]) = (bytecode, args) {
+            let length = match array {
+                Value::Array(array) => array.read().ok()?.len(),
+                Value::IntArray(array) => array.read().ok()?.len(),
+                Value::FloatArray(array) => array.read().ok()?.len(),
+                Value::SharedInts(items) | Value::SharedFloats(items) | Value::SharedBools(items) => items.len(),
+                _ => return Some(make_result(bytecode, Err(Value::String("not an array".to_string())))),
+            };
+            let at = *index;
             let index = usize::try_from(*index).ok();
             let value = index.and_then(|index| match array {
                 Value::Array(array) => array.read().ok()?.get(index).cloned(),
@@ -38,7 +46,18 @@ pub fn call_native_with_bytecode(
                 Value::SharedBools(items) if index < items.len() => Some(Value::Bool(items.load(index) != 0)),
                 _ => None,
             });
-            return Some(make_option(bytecode, value));
+            let message = || Value::String(arrays::outside(at, length));
+            return Some(make_result(bytecode, value.ok_or_else(message)));
+        }
+    }
+
+    if name == "int_div" {
+        if let (Some(bytecode), [Value::Int(a), Value::Int(b)]) = (bytecode, args) {
+            let result = match b {
+                0 => Err(Value::String("division by zero".to_string())),
+                b => Ok(Value::Int(a.wrapping_div(*b))),
+            };
+            return Some(make_result(bytecode, result));
         }
     }
 
@@ -129,6 +148,15 @@ pub fn get_native_return_type(name: &str) -> Option<ValType> {
             vm_ffi::FfiType::Object => ValType::Object,
             _ => ValType::Unknown,
         }),
+    }
+}
+
+/// What `__fail(error)` ends the process with, after the name of the function. The compiler calls
+/// it where an error reaches the top of `main`.
+pub fn fail_message(args: &[Value]) -> String {
+    match args {
+        [error] => crate::lang::format::format_value_with_spec(error, ""),
+        _ => "'__fail' takes an error".to_string(),
     }
 }
 

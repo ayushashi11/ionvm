@@ -49,7 +49,7 @@ impl Shared {
     /// Add to a float, and return what it was.
     pub fn add_float(&self, place: usize, n: f64) -> f64 {
         let add = |bits| Some((f64::from_bits(bits) + n).to_bits());
-        f64::from_bits(self.0[place].fetch_update(SeqCst, SeqCst, add).unwrap_or_default())
+        f64::from_bits(self.0[place].try_update(SeqCst, SeqCst, add).unwrap_or_default())
     }
 
     /// Store `new` if the item still has exactly these bits. Returns whether it did.
@@ -278,7 +278,7 @@ mod tests {
         let shared = Shared::from_floats(&[0.0]);
         std::thread::scope(|scope| {
             for _ in 0..4 {
-                scope.spawn(|| (0..1000).for_each(|_| drop(shared.add_float(0, 1.0))));
+                scope.spawn(|| (0..1000).for_each(|_| { let _ = shared.add_float(0, 1.0); }));
             }
         });
         assert_eq!(f64::from_bits(shared.load(0)), 4000.0);
