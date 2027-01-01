@@ -151,6 +151,15 @@ pub fn get_native_return_type(name: &str) -> Option<ValType> {
     }
 }
 
+/// What `__fail(error)` ends the process with, after the name of the function. The compiler calls
+/// it where an error reaches the top of `main`.
+pub fn fail_message(args: &[Value]) -> String {
+    match args {
+        [error] => crate::lang::format::format_value_with_spec(error, ""),
+        _ => "'__fail' takes an error".to_string(),
+    }
+}
+
 pub fn make_option(bytecode: &Bytecode, value: Option<Value>) -> Value {
     let (variant, payload) = match value {
         Some(value) => ("some", Some(value)),

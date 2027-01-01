@@ -793,6 +793,11 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                         Some(this) => std::iter::once(this).chain(args).collect(),
                         None => args,
                     };
+                    if fn_name == "__fail" {
+                        let caller = ctx.process.frame_stack.last().unwrap().function_index;
+                        let caller = &ctx.bytecode.functions[caller].name;
+                        return ExecutionResult::Error(format!("in '{}': {}", caller, builtin::fail_message(&args)));
+                    }
                     let res = match builtin::arrays::method(&fn_name, &args) {
                         Some(Ok(value)) => value,
                         Some(Err(message)) => {

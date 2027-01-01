@@ -179,6 +179,9 @@ impl Machine<'_> {
                     let runtime = self.runtime;
                     let name = &runtime.names[extra as usize];
                     let args: Vec<Value> = (0..self.count()).map(|i| self.export(self.arg_at(i))).collect();
+                    if name == "__fail" {
+                        return Err(crate::builtin::fail_message(&args));
+                    }
                     let result = call_native_with_bytecode(name, &args, Some(self.bytecode));
                     drop(args);
                     self.import(&result.unwrap_or(Value::Nil))
