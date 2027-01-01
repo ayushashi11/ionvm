@@ -64,6 +64,7 @@ pub fn get_property(val: &Value, key: &str, _is_this: bool) -> Option<Value> {
             }
             _ => None,
         },
+        Value::Int(_) if key == "div" => Some(native_bound_func("int_div", 1, val)),
         Value::Int(_) if key == "to_string" || key == "__ionvm.prelude.Int.#ToString.to_string" => {
             Some(bytecode_bound_func("__ionvm.prelude.Int.#ToString.to_string", val))
         }
