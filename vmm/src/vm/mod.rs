@@ -118,18 +118,7 @@ impl Scheduler {
         if let Some((mut target, wait_state)) = state.waiting_processes.remove(&target_pid) {
             let matched = match &wait_state.reason {
                 WaitReason::AnyMessage => true,
-                WaitReason::SelectiveMessage { tag, .. } => {
-                    tag.as_ref().map_or(true, |expected_tag| {
-                        if let Value::Object(obj) = &msg {
-                            if let Ok(o) = obj.read() {
-                                if let Some(Value::String(actual_tag)) = o.get_property("@@") {
-                                    return actual_tag == *expected_tag;
-                                }
-                            }
-                        }
-                        false
-                    })
-                }
+                WaitReason::Scan => true,
                 _ => false,
             };
 
@@ -168,7 +157,10 @@ impl Scheduler {
         }
 
         let (mut process, wait_state) = state.waiting_processes.remove(&pid).unwrap();
-        if let Some(dst_reg) = wait_state.dst_reg {
+        if wait_state.reason == WaitReason::Scan {
+            // `recv_wait` runs again and sees it.
+            process.scan.timed_out = true;
+        } else if let Some(dst_reg) = wait_state.dst_reg {
             let val = wait_state.timeout_val.unwrap_or(Value::Nil);
             if let Some(frame) = process.frame_stack.last_mut() {
                 if dst_reg < frame.registers.len() {
@@ -226,7 +218,7 @@ pub fn worker_loop(sched: Arc<Scheduler>) {
                 state.ready_queue.push_back(process);
             }
             ExecutionResult::Wait(wait_state) => {
-                if !process.mailbox.is_empty() {
+                if process.has_news(&wait_state.reason) {
                     process.state = ProcessState::Running;
                     state.ready_queue.push_back(process);
                     sched.cond.notify_one();
@@ -439,7 +431,7 @@ impl IonVM {
                 state.ready_queue.push_back(process);
             }
             ExecutionResult::Wait(wait_state) => {
-                if !process.mailbox.is_empty() {
+                if process.has_news(&wait_state.reason) {
                     process.state = ProcessState::Running;
                     state.ready_queue.push_back(process);
                 } else {

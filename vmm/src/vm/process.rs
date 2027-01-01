@@ -7,10 +7,9 @@ use crate::vm::frame::Frame;
 #[derive(Clone, Debug, PartialEq)]
 pub enum WaitReason {
     AnyMessage,
-    SelectiveMessage {
-        tag: Option<String>,
-        from_pid: Option<usize>,
-    },
+    /// `recv_wait`: any new message wakes the process, which looks at it from its mark. A
+    /// timeout sets `Scan::timed_out`, and `recv_wait` runs again.
+    Scan,
     ProcessExit {
         target_pid: usize,
     },
@@ -59,6 +58,28 @@ pub struct Process {
     pub state: ProcessState,
     pub reductions: usize,
     pub entrypoint_return: Option<Value>,
+    /// The selective receive in progress.
+    pub scan: Scan,
+}
+
+/// Where a selective receive (`receive:` with arms) is in the mailbox. The model, with its proofs,
+/// is IonReceive.lean: every message before `mark` fits none of the arms.
+#[derive(Debug, Default, Clone)]
+pub struct Scan {
+    pub mark: usize,
+    /// When an `after` arm runs, from the first wait on.
+    pub deadline: Option<std::time::Instant>,
+    pub timed_out: bool,
+}
+
+/// What `recv_wait` found.
+pub enum ScanWait {
+    /// There is a message at the mark to look at.
+    Look,
+    /// The `after` time is up. The scan is over; nothing was taken.
+    TimedOut,
+    /// Wait for a new message, for at most this long.
+    Wait(Option<Duration>),
 }
 
 impl Process {
@@ -73,6 +94,61 @@ impl Process {
             state: ProcessState::Running,
             reductions,
             entrypoint_return: None,
+            scan: Scan::default(),
+        }
+    }
+
+    /// `recv_start`: look from the oldest message.
+    pub fn recv_start(&mut self) {
+        self.scan = Scan::default();
+    }
+
+    /// `recv_has`: is there a message at the mark?
+    pub fn recv_has(&self) -> bool {
+        self.scan.mark < self.mailbox.len()
+    }
+
+    /// `recv_peek`: the message at the mark. It stays in the mailbox.
+    pub fn recv_peek(&self) -> Option<Value> {
+        self.mailbox.get(self.scan.mark).cloned()
+    }
+
+    /// `recv_next`: the message at the mark fits no arm.
+    pub fn recv_next(&mut self) {
+        self.scan.mark = (self.scan.mark + 1).min(self.mailbox.len());
+    }
+
+    /// `recv_take`: the message at the mark fits an arm. Take it out; the others stay in order.
+    pub fn recv_take(&mut self) -> Option<Value> {
+        let message = self.mailbox.remove(self.scan.mark);
+        self.scan = Scan::default();
+        message
+    }
+
+    /// `recv_wait`, with the `after` time in milliseconds if there is one.
+    pub fn recv_wait(&mut self, after: Option<i64>) -> ScanWait {
+        if self.scan.timed_out {
+            self.scan = Scan::default();
+            return ScanWait::TimedOut;
+        }
+        if self.recv_has() {
+            return ScanWait::Look;
+        }
+        let Some(after) = after else { return ScanWait::Wait(None) };
+        let now = std::time::Instant::now();
+        let deadline = *self.scan.deadline.get_or_insert(now + Duration::from_millis(after.max(0) as u64));
+        if deadline <= now {
+            self.scan = Scan::default();
+            return ScanWait::TimedOut;
+        }
+        ScanWait::Wait(Some(deadline - now))
+    }
+
+    /// After a turn that ended in a wait: is there a message that the wait is for?
+    pub fn has_news(&self, reason: &WaitReason) -> bool {
+        match reason {
+            WaitReason::Scan => self.recv_has(),
+            _ => !self.mailbox.is_empty(),
         }
     }
 }

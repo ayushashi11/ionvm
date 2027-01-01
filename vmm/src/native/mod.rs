@@ -31,6 +31,7 @@ use crate::lang::types::{Function, Value};
 use heap::{Free, Heap};
 use stack::StackPool;
 pub(crate) use stack::Stack;
+pub(crate) use help::MailboxOp;
 use values::{Any, Machine, Runtime};
 
 /// The most values that native code can pass to the VM at once.
@@ -270,6 +271,7 @@ impl NativeProgram {
             stack: None,
             run: entry.run,
             receiving: false,
+            scan_waiting: None,
         };
         let mut machine = call.machine(self, bytecode);
         if given.iter().all(|value| Any::plain(value).is_some()) {
@@ -319,6 +321,9 @@ pub(crate) enum Need {
     Spawn { function: Option<usize>, args: Vec<Value> },
     /// The answer is the next message.
     Receive,
+    /// A step of a selective receive. The answer is what the interpreter's instruction gives, or
+    /// nil; `Wait` can wait first.
+    Mailbox { op: help::MailboxOp, args: Vec<Value> },
 }
 
 /// One running call of a native function.
@@ -331,6 +336,8 @@ pub struct Activation {
     run: EntryFn,
     /// Waiting for a message, which `Need::Receive` asked for.
     pub(crate) receiving: bool,
+    /// Waiting in a selective receive, with its `after`: `Need::Mailbox` with `MailboxOp::Wait`.
+    pub(crate) scan_waiting: Option<Option<i64>>,
 }
 
 // SAFETY: the raw pointers point to memory this value owns, and the code they lead to doesn't use
@@ -359,7 +366,9 @@ impl Activation {
     /// The request for the VM that native code made, if it made one. Takes its arguments.
     fn need(machine: &mut Machine, help: u32, extra: u32) -> Option<Need> {
         use help::Help;
-        let kind = [Help::Call, Help::Send, Help::Spawn, Help::Receive].into_iter().find(|kind| *kind as u32 == help)?;
+        let kind = [Help::Call, Help::Send, Help::Spawn, Help::Receive, Help::Mailbox]
+            .into_iter()
+            .find(|kind| *kind as u32 == help)?;
         // Every value that goes to the VM is copied, apart from texts, numbers and shared arrays,
         // which stay the same values.
         let count = machine.count();
@@ -373,6 +382,7 @@ impl Activation {
                 Need::Send { pid: args.pop().unwrap_or(Value::Nil), message }
             }
             Help::Spawn => Need::Spawn { function: (extra != u32::MAX).then_some(extra as usize), args },
+            Help::Mailbox => Need::Mailbox { op: help::MailboxOp::ALL[extra as usize], args },
             _ => Need::Receive,
         })
     }
