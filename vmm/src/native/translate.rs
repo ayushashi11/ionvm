@@ -1323,7 +1323,9 @@ impl<'a, 'b> Translator<'a, 'b> {
             Val::Ref(_, Ty::Fn(sig)) => self.unpack(result, &sig.ret),
             _ => result,
         };
-        let done = self.b.current_block().unwrap();
+        // Cranelift wants each block ended before it switches to another, so the call's block jumps on.
+        let done = self.b.create_block();
+        self.b.ins().jump(done, &[]);
         self.b.switch_to_block(bad);
         self.help(Help::BadCall, count as u32, &[callee]);
         self.never();
