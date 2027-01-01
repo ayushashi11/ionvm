@@ -296,6 +296,26 @@ fn read_load_time_object<R: Read>(
 }
 
 pub fn write_value<W: Write>(w: &mut W, val: &Value) -> Result<(), SerError> {
+    // Arrays can nest deeper than a reader takes, and the stack holds this frame and
+    // `write_array`'s for each level, so both stay small: everything else is in `write_other`.
+    match val {
+        Value::Array(arr) => write_array(w, arr),
+        _ => write_other(w, val),
+    }
+}
+
+fn write_array<W: Write>(w: &mut W, arr: &RwLock<Vec<Value>>) -> Result<(), SerError> {
+    write_string(w, "array")?;
+    let borrowed = arr.read().unwrap();
+    write_u64(w, borrowed.len() as u64)?;
+    for item in borrowed.iter() {
+        write_value(w, item)?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn write_other<W: Write>(w: &mut W, val: &Value) -> Result<(), SerError> {
     match val {
         Value::Int(v) => {
             write_string(w, "int")?;
@@ -325,14 +345,7 @@ pub fn write_value<W: Write>(w: &mut W, val: &Value) -> Result<(), SerError> {
             write_string(w, "nil")?;
         }
         Value::Handle(_) => return Err(SerError::UnsupportedSerialization),
-        Value::Array(arr) => {
-            write_string(w, "array")?;
-            let borrowed = arr.read().unwrap();
-            write_u64(w, borrowed.len() as u64)?;
-            for item in borrowed.iter() {
-                write_value(w, item)?;
-            }
-        }
+        Value::Array(arr) => write_array(w, arr)?,
         Value::IntArray(arr) => {
             write_string(w, "int_array")?;
             let borrowed = arr.read().unwrap();
