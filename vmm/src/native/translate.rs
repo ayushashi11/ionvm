@@ -1363,8 +1363,8 @@ impl<'a, 'b> Translator<'a, 'b> {
                 self.ask(Help::Pop, option, &args, &Ty::Any)
             }
             ("get", _) => {
-                let option = option(self)?;
-                self.ask(Help::Get, option, &args, &Ty::Any)
+                let result = self.build.result.ok_or("needs a Result type that the program doesn't have")?;
+                self.ask(Help::Get, result, &args, &Ty::Any)
             }
             ("shared_add", [Val::Ref(array, Ty::SharedInts), Val::Int(index), Val::Int(n)]) => {
                 let (index, n) = (*index, *n);

@@ -24,6 +24,14 @@ pub fn call_native_with_bytecode(
 ) -> Option<Value> {
     if name == "get" {
         if let (Some(bytecode), [array, Value::Int(index)]) = (bytecode, args) {
+            let length = match array {
+                Value::Array(array) => array.read().ok()?.len(),
+                Value::IntArray(array) => array.read().ok()?.len(),
+                Value::FloatArray(array) => array.read().ok()?.len(),
+                Value::SharedInts(items) | Value::SharedFloats(items) | Value::SharedBools(items) => items.len(),
+                _ => return Some(make_result(bytecode, Err(Value::String("not an array".to_string())))),
+            };
+            let at = *index;
             let index = usize::try_from(*index).ok();
             let value = index.and_then(|index| match array {
                 Value::Array(array) => array.read().ok()?.get(index).cloned(),
@@ -38,7 +46,18 @@ pub fn call_native_with_bytecode(
                 Value::SharedBools(items) if index < items.len() => Some(Value::Bool(items.load(index) != 0)),
                 _ => None,
             });
-            return Some(make_option(bytecode, value));
+            let message = || Value::String(arrays::outside(at, length));
+            return Some(make_result(bytecode, value.ok_or_else(message)));
+        }
+    }
+
+    if name == "int_div" {
+        if let (Some(bytecode), [Value::Int(a), Value::Int(b)]) = (bytecode, args) {
+            let result = match b {
+                0 => Err(Value::String("division by zero".to_string())),
+                b => Ok(Value::Int(a.wrapping_div(*b))),
+            };
+            return Some(make_result(bytecode, result));
         }
     }
 

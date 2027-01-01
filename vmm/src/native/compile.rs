@@ -115,6 +115,8 @@ pub(super) struct Build<'a> {
     pub callables: u64,
     /// The shapes of `none` and `some`, for `Help::Pop` and `Help::Get`.
     pub option: Option<u32>,
+    /// The shapes of `err` and `ok`, for `Help::Get`.
+    pub result: Option<u32>,
     pub checking: bool,
     texts: HashMap<String, usize>,
     statics: Vec<Static>,
@@ -178,6 +180,18 @@ fn option_shapes(bytecode: &Bytecode, shapes: &Shapes) -> Option<u32> {
     let fits = shapes.shapes[none].slots.is_empty()
         && matches!(shapes.shapes[some].slots.as_slice(), [slot] if slot.ty == Ty::Any);
     (fits && none.max(some) < 1 << 16).then_some((none | some << 16) as u32)
+}
+
+/// The shapes of the results that `builtin::make_result` makes.
+fn result_shapes(bytecode: &Bytecode, shapes: &Shapes) -> Option<u32> {
+    let is_result = |name: &str| name == "__ionvm.prelude.Result" || name.ends_with(".Result");
+    let (_, prototype) = bytecode.object_inits.iter().find(|(name, _)| is_result(name))?;
+    let Some(Value::String(name)) = prototype.read().unwrap().get_property("@") else { return None };
+    let layout = bytecode.layout(&name)?;
+    let LayoutKind::Enum(_) = &layout.kind else { return None };
+    let (err, ok) = (shapes.of_variant(layout.id, "err")?, shapes.of_variant(layout.id, "ok")?);
+    let one_item = |shape: usize| matches!(shapes.shapes[shape].slots.as_slice(), [slot] if slot.ty == Ty::Any);
+    (one_item(err) && one_item(ok) && err.max(ok) < 1 << 16).then_some((err | ok << 16) as u32)
 }
 
 /// The machine types that a value of this type is passed in.
@@ -289,6 +303,7 @@ fn build(
         failures: Vec::new(),
         callables: callables.as_ptr() as u64,
         option: option_shapes(bytecode, &shapes),
+        result: result_shapes(bytecode, &shapes),
         checking,
         texts: HashMap::new(),
         runtime: Runtime {
