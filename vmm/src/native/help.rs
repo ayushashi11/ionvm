@@ -79,6 +79,9 @@ pub(super) enum Help {
     Receive,
     /// A step of a selective receive: `extra` is a `MailboxOp`. Handed to the VM like `Call`.
     Mailbox,
+    /// A shared-memory built-in (`lang::sync`) named `extra`, which may have to wait. Handed to the
+    /// VM like `Call`.
+    Sync,
 }
 
 /// The steps of a selective receive, as `Help::Mailbox` names them.
@@ -105,12 +108,12 @@ pub(super) const BINARY: [Opcode; 11] = [Add, Sub, Mul, Div, Rem, Lt, Le, Gt, Ge
 pub(super) const MISSING: u64 = 5;
 
 impl Help {
-    const ALL: [Help; 29] = {
+    const ALL: [Help; 30] = {
         use Help::*;
         [
             Collect, NewArray, Constant, Binary, Not, Equal, Text, Format, Builtin, Push, Pop, Get, Index,
             SetIndex, Length, Field, Find, SetField, NewRecord, Share, SharedAdd, SwapIf, Admits, BadCall,
-            Call, Send, Spawn, Receive, Mailbox,
+            Call, Send, Spawn, Receive, Mailbox, Sync,
         ]
     };
 }
@@ -347,7 +350,7 @@ impl Machine<'_> {
                     let runtime = self.runtime;
                     Any::bool(self.admits(first, &runtime.types[extra as usize]))
                 }
-                Help::Call | Help::Send | Help::Spawn | Help::Receive | Help::Mailbox => return Err("IonVM bug: a request for the VM wasn't handed over".to_string()),
+                Help::Call | Help::Send | Help::Spawn | Help::Receive | Help::Mailbox | Help::Sync => return Err("IonVM bug: a request for the VM wasn't handed over".to_string()),
                 Help::BadCall => {
                     if first.kind() != FUNCTION {
                         return Err("callee not callable".to_string());
@@ -411,6 +414,7 @@ impl Machine<'_> {
                 SHARED_INTS | SHARED_FLOATS | SHARED_BOOLS => format!("[Shared len={}]", length_of(value).unwrap_or(0)),
                 SHARED_STRUCT => self.export(value).to_str(),
                 FUNCTION => format!("[Function {}]", self.bytecode.functions[length() as usize].name),
+                SYNC => "[Shared cell or signal]".to_string(),
                 _ => "[Object]".to_string(),
             }
         }

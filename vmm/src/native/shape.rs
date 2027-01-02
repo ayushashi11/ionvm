@@ -13,6 +13,7 @@
 //! | record | number of fields, address of items that hold name, value, name, value... |
 //! | function | index of the function, `this` as an `any` slot, address of the captured values |
 //! | shared ints, shared floats, shared bools | address of the shared block, length |
+//! | sync | address of the `Arc<Sync>` it holds |
 //! | shared struct (the id is the layout's) | address of the shared block, its length, first word of the struct |
 
 use crate::bytecode::types::{Layout, LayoutKind, Ty};
@@ -31,6 +32,9 @@ pub(super) const SHARED_INTS: u64 = 10;
 pub(super) const SHARED_FLOATS: u64 = 11;
 pub(super) const SHARED_BOOLS: u64 = 12;
 pub(super) const SHARED_STRUCT: u64 = 13;
+/// A shared cell, signal, claim or write guard (`lang::sync`): one counted pointer, held like a
+/// shared block and released when the collector drops the object or the process ends.
+pub(super) const SYNC: u64 = 14;
 
 /// Is an object of this kind a shared block's holder?
 pub(super) const fn is_shared(kind: u64) -> bool {

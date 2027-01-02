@@ -92,19 +92,76 @@ impl Cell {
         true
     }
 
-    #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         self.lock().busy
     }
 }
 
-/// The same snapshot: one frozen value or object, or equal numbers and text.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Frozen(a), Value::Frozen(b)) => Arc::ptr_eq(a, b),
-        (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
-        _ => a.eql(b),
+/// Is `given` what the cell holds? The same frozen value, or an equal one: a snapshot that went
+/// through native code comes back as a copy, and a value equal to the stored one can stand in for
+/// it, so this is a compare-and-swap on values.
+fn same(stored: &Value, given: &Value) -> bool {
+    let mut pairs = vec![(stored.clone(), given.clone(), 0usize)];
+    while let Some((a, b, depth)) = pairs.pop() {
+        if depth > 1000 {
+            return false;
+        }
+        match (&a, &b) {
+            (Value::Frozen(x), Value::Frozen(y)) if Arc::ptr_eq(x, y) => {}
+            (Value::Object(x), Value::Object(y)) if Arc::ptr_eq(x, y) => {}
+            (Value::Frozen(_), _) | (_, Value::Frozen(_)) => {
+                let (left, right) = (items_of(&a), items_of(&b));
+                let (Some(left), Some(right)) = (left, right) else { return false };
+                if left.len() != right.len() {
+                    return false;
+                }
+                pairs.extend(left.into_iter().zip(right).map(|(l, r)| (l, r, depth + 1)));
+            }
+            (Value::Array(_), Value::Array(_)) | (Value::IntArray(_), Value::IntArray(_)) | (Value::FloatArray(_), Value::FloatArray(_)) => {
+                let (Some(left), Some(right)) = (items_of(&a), items_of(&b)) else { return false };
+                if left.len() != right.len() {
+                    return false;
+                }
+                pairs.extend(left.into_iter().zip(right).map(|(l, r)| (l, r, depth + 1)));
+            }
+            (Value::Object(x), Value::Object(y)) => {
+                let (x, y) = (x.read().unwrap(), y.read().unwrap());
+                if x.properties.len() != y.properties.len() || x.indexed.len() != y.indexed.len() {
+                    return false;
+                }
+                for (name, property) in &x.properties {
+                    match y.properties.get(name) {
+                        Some(other) => pairs.push((property.value.clone(), other.value.clone(), depth + 1)),
+                        None => return false,
+                    }
+                }
+                for (l, r) in x.indexed.iter().zip(&y.indexed) {
+                    match (l, r) {
+                        (Some(l), Some(r)) => pairs.push((l.value.clone(), r.value.clone(), depth + 1)),
+                        (None, None) => {}
+                        _ => return false,
+                    }
+                }
+            }
+            _ => {
+                if !a.eql(&b) {
+                    return false;
+                }
+            }
+        }
     }
+    true
+}
+
+/// The items of an array, frozen or not.
+fn items_of(value: &Value) -> Option<Vec<Value>> {
+    Some(match value {
+        Value::Frozen(items) => items.to_values(),
+        Value::Array(items) => items.read().unwrap().clone(),
+        Value::IntArray(items) => items.read().unwrap().iter().map(|n| Value::Int(*n)).collect(),
+        Value::FloatArray(items) => items.read().unwrap().iter().map(|n| Value::Float(*n)).collect(),
+        _ => return None,
+    })
 }
 
 #[derive(Debug)]
@@ -361,6 +418,20 @@ mod tests {
         assert!(!inner.is_busy(), "dropping the guard frees the cell");
         let Value::Frozen(items) = inner.get() else { panic!() };
         assert_eq!(items.get(0), Some(Value::Int(5)));
+    }
+
+    #[test]
+    fn a_holder_release_wakes_a_waiter_that_found_the_cell_busy() {
+        let cell = Arc::new(Sync::Cell(Cell::new(&Value::Int(0)).unwrap()));
+        let Sync::Cell(inner) = &*cell else { panic!() };
+        let guard = Guard::take(&cell).unwrap();
+        // A plain writer: enlist, then see `busy`, then park (here: it stays listed).
+        enlist(inner.writers, 141);
+        assert!(inner.is_busy() && is_listed(inner.writers, 141));
+        drop(guard);
+        assert!(has_woken(141), "the release fires, and the waiter was already listed");
+        process_end(141);
+        take_pending(0);
     }
 
     #[test]

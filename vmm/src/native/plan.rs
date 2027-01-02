@@ -30,6 +30,14 @@ const BUILTINS: &[&str] = &[
     "tcp_connect", "sqrt", "sin", "cos", "tan", "abs", "int_div", "__fail", "freeze", "thaw", "is_frozen", "static_init", "static_get", "static_get_frozen",
 ];
 
+/// The shared-memory built-ins (`lang::sync`). Native code asks the VM for each: some of them wait,
+/// and the VM parks the process and runs the step again when it wakes.
+pub(super) const SYNC_BUILTINS: &[&str] = &[
+    "cell", "cell_get", "cell_set", "cell_swap_if", "cell_lock", "cell_read", "cell_unlock", "cell_release",
+    "cell_wait_free", "signal", "signal_fire", "signal_wait", "claim_value", "claim_done", "shared_static_init",
+    "shared_static",
+];
+
 /// What a method call leads to.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Method {
@@ -440,7 +448,7 @@ fn builtin(name: &str, args: usize) -> Result<(), Unsupported> {
         "pop" => args == 1,
         "shared_add" => args == 3,
         "shared_swap_if" => args == 4,
-        _ => BUILTINS.contains(&name) && args <= ARGS,
+        _ => (BUILTINS.contains(&name) || SYNC_BUILTINS.contains(&name)) && args <= ARGS,
     };
     if known { Ok(()) } else { Err(format!("calls '{}'", name)) }
 }
