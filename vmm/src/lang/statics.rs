@@ -1,9 +1,11 @@
-//! Module-level `static` values: frozen once when the program starts, then read by every process
-//! without a copy.
+//! Module-level `static` values: frozen once when the program starts, kept as a template, and
+//! copied for each reader.
 //!
 //! The compiler's start-up code calls `static_init(name, value)` for each static. The value is
-//! frozen (so it can't change and points into no process's heap) and kept under the name. Every
-//! use is `static_get(name)`, which hands back the same frozen value: sharing, not copying.
+//! frozen (so the template can't change and points into no process's heap) and kept under the
+//! name. Every use is `static_get(name)`, which gives the reader its own mutable deep copy of the
+//! template, so `let p = Origin; p.x = 1` changes only `p`. Handing out the frozen template itself
+//! (no copy) is possible later as an optimisation for reads that never change it.
 //! The table is kept per loaded program, so two programs in one OS process never see each
 //! other's statics.
 
@@ -28,8 +30,15 @@ pub fn init(program: usize, name: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The static `name`, shared, or `None` if start-up code has not set it.
+/// A mutable copy of the static `name`, or `None` if start-up code has not set it.
 pub fn get(program: usize, name: &str) -> Option<Value> {
+    let template = table().lock().unwrap().get(&(program, name.to_string())).cloned()?;
+    // The lock is gone before the copy is made.
+    crate::lang::frozen::thaw(&template).ok()
+}
+
+/// The frozen template of the static `name`, shared and not copied.
+pub fn get_frozen(program: usize, name: &str) -> Option<Value> {
     table().lock().unwrap().get(&(program, name.to_string())).cloned()
 }
 
@@ -39,11 +48,15 @@ mod tests {
     use std::sync::{Arc, RwLock};
 
     #[test]
-    fn a_static_is_shared_not_copied_and_per_program() {
+    fn each_read_is_its_own_mutable_copy_of_one_template_and_per_program() {
         let value = Value::Array(Arc::new(RwLock::new(vec![Value::Int(1)])));
         init(1, "Xs", &value).unwrap();
-        let (Some(Value::Frozen(a)), Some(Value::Frozen(b))) = (get(1, "Xs"), get(1, "Xs")) else { panic!() };
-        assert!(Arc::ptr_eq(&a, &b));
+        let (Some(Value::Array(a)), Some(Value::Array(b))) = (get(1, "Xs"), get(1, "Xs")) else { panic!() };
+        assert!(!Arc::ptr_eq(&a, &b), "two reads, two arrays");
+        a.write().unwrap().push(Value::Int(2));
+        assert_eq!(b.read().unwrap().len(), 1, "a change to one copy is seen by no other");
+        let (Some(Value::Frozen(t)), Some(Value::Frozen(u))) = (get_frozen(1, "Xs"), get_frozen(1, "Xs")) else { panic!() };
+        assert!(Arc::ptr_eq(&t, &u) && t.len() == 1, "the template is one frozen value, unchanged");
         assert!(get(2, "Xs").is_none());
     }
 
