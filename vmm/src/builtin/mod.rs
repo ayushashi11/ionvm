@@ -146,8 +146,14 @@ pub fn call_native_with_bytecode(
             }
             _ => None,
         },
+        // Outside a process (a plain call) there is no instance to keep: a fresh copy each time.
+        // A process reaches its own instance through `Process::static_instance`.
         "static_get" => match args {
             [Value::String(name)] => crate::lang::statics::get(program_key(bytecode), name),
+            _ => None,
+        },
+        "static_get_frozen" => match args {
+            [Value::String(name)] => crate::lang::statics::get_frozen(program_key(bytecode), name),
             _ => None,
         },
         "is_frozen" => match args {
@@ -167,7 +173,7 @@ pub fn call_native_with_bytecode(
 }
 
 /// Which loaded program a call belongs to, for the table of statics.
-fn program_key(bytecode: Option<&Bytecode>) -> usize {
+pub(crate) fn program_key(bytecode: Option<&Bytecode>) -> usize {
     bytecode.map_or(0, |bytecode| bytecode as *const Bytecode as usize)
 }
 

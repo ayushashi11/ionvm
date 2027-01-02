@@ -134,6 +134,23 @@ impl Machine<'_> {
         }
     }
 
+    /// `static_get(name)`: this run's own instance of the static. The first read copies the frozen
+    /// template into this heap; the heap keeps it, so changes last as long as the run does.
+    fn static_get(&mut self, args: &[Value]) -> Result<Any, String> {
+        let [Value::String(name)] = args else { return Ok(Any::NIL) };
+        if let Some((_, address)) = self.heap.statics.iter().find(|(kept, _)| kept == name) {
+            return Ok(Any { tag: REF, payload: *address });
+        }
+        let Some(copy) = crate::lang::statics::get(crate::builtin::program_key(Some(self.bytecode)), name) else {
+            return Ok(Any::NIL);
+        };
+        let value = self.import(&copy).unwrap_or_else(|| Err("a static that native code can't hold".to_string()))?;
+        if value.tag == REF {
+            self.heap.statics.push((name.clone(), value.payload));
+        }
+        Ok(value)
+    }
+
     unsafe fn answer(&mut self, help: Help, extra: u32) -> Result<Any, String> {
         unsafe {
             let first = self.arg(0);
@@ -181,6 +198,9 @@ impl Machine<'_> {
                     let args: Vec<Value> = (0..self.count()).map(|i| self.export(self.arg_at(i))).collect();
                     if name == "__fail" {
                         return Err(crate::builtin::fail_message(&args));
+                    }
+                    if name == "static_get" {
+                        return self.static_get(&args);
                     }
                     let result = call_native_with_bytecode(name, &args, Some(self.bytecode));
                     drop(args);
