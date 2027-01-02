@@ -95,11 +95,14 @@ pub(super) struct Heap {
     /// Collect at every allocation, and make mistakes show.
     checking: bool,
     old: Vec<Space>,
+    /// This run's instance of each `static` it has read: an address in this heap, kept alive and
+    /// moved by the collector.
+    pub statics: Vec<(String, u64)>,
 }
 
 impl Heap {
     pub fn new(checking: bool) -> Heap {
-        Heap { space: Space::EMPTY, wanted: FIRST, shared: Vec::new(), checking, old: Vec::new() }
+        Heap { space: Space::EMPTY, wanted: FIRST, shared: Vec::new(), checking, old: Vec::new(), statics: Vec::new() }
     }
 
     fn used(&self, free: &Free) -> usize {
@@ -133,6 +136,9 @@ impl Heap {
         unsafe {
             for root in roots {
                 **root = copy.object(**root);
+            }
+            for (_, address) in self.statics.iter_mut() {
+                *address = copy.object(*address);
             }
             copy.stack(stack, maps);
             copy.rest();

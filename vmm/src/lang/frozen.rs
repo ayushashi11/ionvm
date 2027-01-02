@@ -143,6 +143,7 @@ impl Freezer {
                     let _ = at;
                 }
                 to.locked = true;
+                to.frozen = true;
                 Value::Object(Arc::new(RwLock::new(to)))
             }
             _ => unreachable!("only containers get here"),

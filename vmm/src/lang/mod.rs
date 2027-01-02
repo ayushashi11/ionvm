@@ -4,6 +4,7 @@ pub mod format;
 pub mod handle;
 pub mod matcher;
 pub mod shared;
+pub mod statics;
 pub mod types;
 
 pub use format::*;

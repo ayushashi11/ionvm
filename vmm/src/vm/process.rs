@@ -60,6 +60,9 @@ pub struct Process {
     pub entrypoint_return: Option<Value>,
     /// The selective receive in progress.
     pub scan: Scan,
+    /// This process's own instance of each `static` it has read, made from the frozen template the
+    /// first time. Changes to it last for the rest of the process and are seen by no other.
+    pub statics: std::collections::HashMap<String, Value>,
 }
 
 /// Where a selective receive (`receive:` with arms) is in the mailbox. The model, with its proofs,
@@ -95,7 +98,19 @@ impl Process {
             reductions,
             entrypoint_return: None,
             scan: Scan::default(),
+            statics: Default::default(),
         }
+    }
+
+    /// The process's instance of the static `name` of the program at `program`: the one it already
+    /// has, or a deep copy of the template, kept from now on.
+    pub fn static_instance(&mut self, program: usize, name: &str) -> Option<Value> {
+        if let Some(value) = self.statics.get(name) {
+            return Some(value.clone());
+        }
+        let value = crate::lang::statics::get(program, name)?;
+        self.statics.insert(name.to_string(), value.clone());
+        Some(value)
     }
 
     /// `recv_start`: look from the oldest message.

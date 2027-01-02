@@ -179,7 +179,7 @@ impl Builder<'_> {
                         };
                         (header(OBJECT, shape as u32), self.runtime.shapes.shapes[shape].size)
                     }
-                    None if object.locked || object.prototype.is_some() => return None,
+                    None if (object.locked && !object.frozen) || object.prototype.is_some() => return None,
                     None => (header(RECORD, 0), RECORD_SIZE),
                 }
             }

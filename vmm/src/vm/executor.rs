@@ -198,7 +198,7 @@ impl builtin::native::Site for ProcessSite<'_> {
         if let Some(Ok(value)) = builtin::arrays::method(name, &args) {
             return Ok(value);
         }
-        builtin::call_native_with_bytecode(name, &args, Some(self.bytecode))
+        process_builtin(self.process, self.bytecode, name, &args)
             .ok_or_else(|| format!("no function '{name}' to call"))
     }
 
@@ -220,6 +220,16 @@ impl builtin::native::Site for ProcessSite<'_> {
                 None => Err(format!("function '{name}' not found")),
             },
         }
+    }
+}
+
+/// A builtin call made by a process. `static_get` needs the process, which keeps its own instance.
+fn process_builtin(process: &mut Process, bytecode: &Bytecode, name: &str, args: &[Value]) -> Option<Value> {
+    match (name, args) {
+        ("static_get", [Value::String(name)]) => {
+            process.static_instance(builtin::program_key(Some(bytecode)), name)
+        }
+        _ => builtin::call_native_with_bytecode(name, args, Some(bytecode)),
     }
 }
 
@@ -808,8 +818,7 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                         None => match call_plugin(ctx, &fn_name, &args) {
                             Some(Ok(value)) => value,
                             Some(Err(message)) => return ExecutionResult::Error(message),
-                            None => builtin::call_native_with_bytecode(&fn_name, &args, Some(ctx.bytecode))
-                                .unwrap_or(Value::Nil),
+                            None => process_builtin(ctx.process, ctx.bytecode, &fn_name, &args).unwrap_or(Value::Nil),
                         },
                     };
                     save_value_to_operand(ctx.process, &dst_op, res);
@@ -836,11 +845,8 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                     Some(Err(message)) => return ExecutionResult::Error(message),
                     None => {}
                 }
-                let frame = ctx.process.frame_stack.last().unwrap();
                 let name = &name;
-                if let Some(res) =
-                    builtin::call_native_with_bytecode(name, &args, Some(ctx.bytecode))
-                {
+                if let Some(res) = process_builtin(ctx.process, ctx.bytecode, name, &args) {
                     save_value_to_operand(ctx.process, &dst_op, res);
                     ctx.process.frame_stack.last_mut().unwrap().pc += 1;
                     become fetch_and_dispatch(ctx);
@@ -856,7 +862,8 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                             .as_ref()
                             .map(|e| e.write().unwrap().as_mut_ptr())
                             .unwrap_or(std::ptr::null_mut());
-                        let caller_bound_function = frame.bound_function.clone();
+                        let caller_bound_function =
+                            ctx.process.frame_stack.last().unwrap().bound_function.clone();
                         unsafe {
                             call_native_jit_with_self(
                                 native_fn,
