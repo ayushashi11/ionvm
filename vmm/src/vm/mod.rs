@@ -156,7 +156,7 @@ impl Scheduler {
     pub(crate) fn wake_signalled(&self, state: &mut SchedulerState) {
         for pid in crate::lang::sync::take_pending(self.vm_id) {
             if let Some((mut process, wait)) = state.waiting_processes.remove(&pid) {
-                if wait.reason == WaitReason::Signal {
+                if wait.reason == WaitReason::Signal || (wait.reason == WaitReason::Scan && !process.sig_tags.is_empty()) {
                     process.state = ProcessState::Running;
                     state.ready_queue.push_back(process);
                     self.cond.notify_one();

@@ -26,10 +26,30 @@ use crate::lang::types::Value;
 #[derive(Debug)]
 pub enum Sync {
     Cell(Cell),
+    /// The wait side of a signal: it can wait, never fire. Copies are the same counted pointer.
     Signal(u64),
+    /// The fire side of a signal. Whoever holds one owns publishing. When the last copy goes, the
+    /// signal is closed and its waiters wake with `:Closed`.
+    Trigger(Trigger),
+    /// A waiter's place in the list of a signal, taken before it looks at its state.
+    Ticket(u64),
     Claim(Claim),
     Guard(Guard),
 }
+
+#[derive(Debug)]
+pub struct Trigger {
+    pub id: u64,
+}
+
+impl Drop for Trigger {
+    fn drop(&mut self) {
+        close(self.id);
+    }
+}
+
+/// What a waiter is woken with when the last trigger of its signal is gone.
+pub const CLOSED: &str = ":Closed";
 
 #[derive(Debug)]
 struct CellState {
@@ -233,6 +253,18 @@ impl Claim {
     pub fn done(&self) {
         self.done.store(true, Ordering::SeqCst);
     }
+
+    /// Give the firing back now: the next waiter gets it. Once only, and not after `done`.
+    pub fn release(&self) {
+        if !self.done.swap(true, Ordering::SeqCst) {
+            fire(self.signal, self.payload.clone());
+        }
+    }
+
+    /// Was the waiter woken because the last trigger is gone?
+    pub fn is_closed(&self) -> bool {
+        matches!(&self.payload, Some(Value::String(text)) if text == CLOSED)
+    }
 }
 
 impl Drop for Claim {
@@ -256,6 +288,8 @@ struct Signals {
     pending: Vec<usize>,
     /// What a signal is for, for a deadlock report: the writers' signal of a cell.
     cells: std::collections::HashSet<u64>,
+    /// Signals whose last trigger is gone: nothing can fire them again.
+    closed: std::collections::HashSet<u64>,
 }
 
 static SIGNALS: std::sync::OnceLock<Mutex<Signals>> = std::sync::OnceLock::new();
@@ -268,6 +302,27 @@ pub fn new_signal() -> u64 {
     let mut table = signals();
     table.next += 1;
     table.next
+}
+
+/// The last trigger of `signal` is gone. Every waiter wakes with `:Closed`, and a waiter that
+/// comes later is told at once.
+pub fn close(signal: u64) {
+    let mut table = signals();
+    table.closed.insert(signal);
+    // A waiter that already holds a firing (from another signal) keeps it, and keeps its place
+    // here until it leaves; the others wake with `:Closed` (IonClose.lean, `close_wakes_unwoken`
+    // and `close_keeps_held`).
+    let listed: Vec<usize> = table.waiters.get(&signal).map(|list| list.iter().copied().collect()).unwrap_or_default();
+    let (held, free): (Vec<usize>, Vec<usize>) = listed.into_iter().partition(|pid| table.woken.contains_key(pid));
+    table.waiters.insert(signal, held.into_iter().collect());
+    for pid in free {
+        table.woken.insert(pid, (signal, Some(Value::String(CLOSED.to_string()))));
+        table.pending.push(pid);
+    }
+}
+
+pub fn is_closed(signal: u64) -> bool {
+    signals().closed.contains(&signal)
 }
 
 /// What a process that waits on `signal` waits for, in words.
@@ -295,7 +350,12 @@ pub fn is_listed(signal: u64, pid: usize) -> bool {
 /// Wake the oldest waiter with `payload`. `false` when nobody waits: the firing is lost.
 pub fn fire(signal: u64, payload: Option<Value>) -> bool {
     let mut table = signals();
-    let Some(pid) = table.waiters.get_mut(&signal).and_then(|list| list.pop_front()) else { return false };
+    // The oldest waiter that holds no firing yet: a process that waits on several signals at once
+    // (a `receive:` with `wait` arms) takes one firing at a time, and the others keep their place.
+    let Signals { waiters, woken, .. } = &mut *table;
+    let Some(list) = waiters.get_mut(&signal) else { return false };
+    let Some(at) = list.iter().position(|pid| !woken.contains_key(pid)) else { return false };
+    let pid = list.remove(at).unwrap();
     table.woken.insert(pid, (signal, payload));
     table.pending.push(pid);
     true
@@ -350,6 +410,25 @@ pub fn key(vm: usize, pid: usize) -> usize {
 pub fn new_vm() -> usize {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     NEXT.fetch_add(1, Ordering::SeqCst)
+}
+
+/// A firing delivered to a `receive:` with `wait` arms: a message to its own mailbox, which its arm
+/// `(__signal: tag, value: v)` takes like any other.
+pub fn signal_message(tag: i64, payload: Option<Value>) -> Value {
+    let mut object = crate::lang::types::Object::new(None);
+    object.set_property(SIGNAL_KEY, Value::Int(tag), crate::lang::types::Protection::Writeable);
+    object.set_property("value", payload.unwrap_or(Value::Nil), crate::lang::types::Protection::Writeable);
+    Value::Object(Arc::new(std::sync::RwLock::new(object)))
+}
+
+pub const SIGNAL_KEY: &str = "__signal";
+
+/// The tag and payload of a message made by `signal_message`.
+pub fn signal_message_parts(message: &Value) -> Option<(i64, Value)> {
+    let Value::Object(object) = message else { return None };
+    let object = object.read().unwrap();
+    let Some(Value::Int(tag)) = object.get_property(SIGNAL_KEY) else { return None };
+    Some((tag, object.get_property("value").unwrap_or(Value::Nil)))
 }
 
 /// The pids of VM `vm` that were woken since the last call. Those of other VMs stay queued.
@@ -413,6 +492,55 @@ mod tests {
         assert!(has_woken(122), "leave must fire");
         process_end(122);
         take_pending(0);
+    }
+
+    #[test]
+    fn closing_wakes_every_waiter_with_closed_and_a_later_waiter_is_told_at_once() {
+        let s = new_signal();
+        enlist(s, 151);
+        enlist(s, 152);
+        close(s);
+        assert!(is_closed(s));
+        for pid in [151, 152] {
+            let (_, payload) = take_woken(pid).expect("woken by the close");
+            assert_eq!(payload, Some(Value::String(CLOSED.to_string())));
+        }
+        assert!(!fire(s, None), "nobody is listed after a close");
+        take_pending(0);
+    }
+
+    #[test]
+    fn the_last_trigger_dropped_closes_the_signal_and_a_copy_keeps_it_open() {
+        let id = new_signal();
+        let trigger = Arc::new(Sync::Trigger(Trigger { id }));
+        let copy = trigger.clone();
+        drop(trigger);
+        assert!(!is_closed(id), "a copy is still held");
+        drop(copy);
+        assert!(is_closed(id));
+    }
+
+    #[test]
+    fn a_process_that_holds_a_firing_keeps_its_place_in_other_lists_and_is_not_fired_twice() {
+        let a = new_signal();
+        let b = new_signal();
+        enlist(a, 161);
+        enlist(b, 161);
+        enlist(b, 162);
+        assert!(fire(a, Some(Value::Int(1))));
+        assert!(fire(b, Some(Value::Int(2))), "the second firing goes to the next waiter");
+        assert_eq!(take_woken(161).map(|(s, _)| s), Some(a));
+        assert_eq!(take_woken(162).map(|(s, _)| s), Some(b));
+        assert!(is_listed(b, 161), "161 still waits on b");
+        cancel(b, 161);
+        take_pending(0);
+    }
+
+    #[test]
+    fn a_signal_message_carries_its_tag_and_payload() {
+        let message = signal_message(3, Some(Value::Int(9)));
+        assert_eq!(signal_message_parts(&message), Some((3, Value::Int(9))));
+        assert_eq!(signal_message_parts(&Value::Int(1)), None);
     }
 
     #[test]
