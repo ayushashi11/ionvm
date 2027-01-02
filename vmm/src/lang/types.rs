@@ -28,6 +28,8 @@ pub struct Object {
     pub layout: Option<Arc<Layout>>,
     /// A type object of a typed program can't be changed once the program has loaded.
     pub locked: bool,
+    /// Made by `freeze`: locked like a type object, but a value, so native code may copy it in.
+    pub frozen: bool,
 }
 
 impl PartialEq for Object {
@@ -49,6 +51,7 @@ impl Object {
             indexed: Vec::new(),
             layout: None,
             locked: false,
+            frozen: false,
         }
     }
 

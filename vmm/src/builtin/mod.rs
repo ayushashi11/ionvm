@@ -139,6 +139,17 @@ pub fn call_native_with_bytecode(
             [value] => crate::lang::frozen::thaw(value).ok(),
             _ => None,
         },
+        // Module-level statics: set once by the program's start-up code, read by everyone.
+        "static_init" => match args {
+            [Value::String(name), value] => {
+                crate::lang::statics::init(program_key(bytecode), name, value).ok().map(|_| Value::Nil)
+            }
+            _ => None,
+        },
+        "static_get" => match args {
+            [Value::String(name)] => crate::lang::statics::get(program_key(bytecode), name),
+            _ => None,
+        },
         "is_frozen" => match args {
             [value] => Some(Value::Bool(crate::lang::frozen::is_frozen(value))),
             _ => None,
@@ -153,6 +164,11 @@ pub fn call_native_with_bytecode(
             None => ffi::call_ffi(name, args),
         },
     }
+}
+
+/// Which loaded program a call belongs to, for the table of statics.
+fn program_key(bytecode: Option<&Bytecode>) -> usize {
+    bytecode.map_or(0, |bytecode| bytecode as *const Bytecode as usize)
 }
 
 pub fn get_native_return_type(name: &str) -> Option<ValType> {

@@ -213,6 +213,7 @@ pub fn read_object<R: Read>(r: &mut R) -> Result<Arc<RwLock<Object>>, SerError> 
         indexed,
         layout: None,
         locked: false,
+        frozen: false,
     })))
 }
 
@@ -292,6 +293,7 @@ fn read_load_time_object<R: Read>(
         indexed,
         layout: None,
         locked: false,
+        frozen: false,
     })
 }
 

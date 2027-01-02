@@ -27,7 +27,7 @@ const BUILTINS: &[&str] = &[
     "str_trim_start", "str_trim_end", "str_starts_with", "str_ends_with", "str_index_of", "str_replace",
     "str_char_at", "str_repeat", "str_to_int", "str_len", "json_stringify", "read_file", "write_file",
     "file_exists", "read_line", "read_stdin", "tcp_listen", "tcp_accept", "tcp_recv", "tcp_send", "tcp_close",
-    "tcp_connect", "sqrt", "sin", "cos", "tan", "abs", "int_div", "__fail", "freeze", "thaw", "is_frozen",
+    "tcp_connect", "sqrt", "sin", "cos", "tan", "abs", "int_div", "__fail", "freeze", "thaw", "is_frozen", "static_init", "static_get",
 ];
 
 /// What a method call leads to.
