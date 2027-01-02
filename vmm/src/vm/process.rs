@@ -68,6 +68,8 @@ pub struct Process {
     pub statics: std::collections::HashMap<String, Value>,
     /// The signal this process is enlisted on while it waits in `signal_wait` or `cell_lock`.
     pub sync_wait: Option<u64>,
+    /// The signals a `receive:` with `wait` arms is enlisted on, each with the tag of its arm.
+    pub sig_tags: Vec<(u64, i64)>,
     /// This process's name in the table of signals: the VM and the pid.
     pub sync_id: usize,
 }
@@ -107,6 +109,7 @@ impl Process {
             scan: Scan::default(),
             statics: Default::default(),
             sync_wait: None,
+            sig_tags: Vec::new(),
             sync_id: id,
         }
     }
@@ -151,6 +154,7 @@ impl Process {
 
     /// `recv_wait`, with the `after` time in milliseconds if there is one.
     pub fn recv_wait(&mut self, after: Option<i64>) -> ScanWait {
+        self.pump_signals();
         if self.scan.timed_out {
             self.scan = Scan::default();
             return ScanWait::TimedOut;
@@ -168,10 +172,50 @@ impl Process {
         ScanWait::Wait(Some(deadline - now))
     }
 
+    /// A firing that woke this process while it was in a `receive:` with `wait` arms becomes a
+    /// message in its own mailbox, for the arm of that signal.
+    pub fn pump_signals(&mut self) {
+        if self.sig_tags.is_empty() {
+            return;
+        }
+        while crate::lang::sync::has_woken(self.sync_id) {
+            let Some((signal, payload)) = crate::lang::sync::take_woken(self.sync_id) else { break };
+            match self.sig_tags.iter().find(|(id, _)| *id == signal) {
+                Some((_, tag)) => self.mailbox.push_back(crate::lang::sync::signal_message(*tag, payload)),
+                None => {
+                    crate::lang::sync::fire(signal, payload);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The `receive:` is over: leave the signals. A firing that was turned into a message and not
+    /// taken, or not turned into one yet, goes to the next waiter.
+    pub fn leave_signals(&mut self) {
+        let tags = std::mem::take(&mut self.sig_tags);
+        for (signal, _) in &tags {
+            crate::lang::sync::cancel(*signal, self.sync_id);
+        }
+        let mut at = 0;
+        while at < self.mailbox.len() {
+            match crate::lang::sync::signal_message_parts(&self.mailbox[at]) {
+                Some((tag, payload)) => {
+                    self.mailbox.remove(at);
+                    if let Some((signal, _)) = tags.iter().find(|(_, t)| *t == tag) {
+                        crate::lang::sync::fire(*signal, Some(payload).filter(|p| *p != Value::Nil));
+                    }
+                }
+                None => at += 1,
+            }
+        }
+        self.scan.mark = self.scan.mark.min(self.mailbox.len());
+    }
+
     /// After a turn that ended in a wait: is there a message that the wait is for?
     pub fn has_news(&self, reason: &WaitReason) -> bool {
         match reason {
-            WaitReason::Scan => self.recv_has(),
+            WaitReason::Scan => self.recv_has() || (!self.sig_tags.is_empty() && crate::lang::sync::has_woken(self.sync_id)),
             WaitReason::Signal => crate::lang::sync::has_woken(self.sync_id),
             _ => !self.mailbox.is_empty(),
         }

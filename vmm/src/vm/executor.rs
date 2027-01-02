@@ -309,7 +309,7 @@ fn wait_cell_free(process: &mut Process, cell: &Arc<crate::lang::sync::Sync>) ->
 }
 
 fn wait_signal(process: &mut Process, signal: &Arc<crate::lang::sync::Sync>) -> SyncCall {
-    use crate::lang::sync::{self, Claim, Sync};
+    use crate::lang::sync::{self, Sync};
     let Sync::Signal(id) = &**signal else { return SyncCall::Fail("signal_wait needs a signal".to_string()) };
     let pid = process.sync_id;
     if process.sync_wait.is_some() {
@@ -321,14 +321,37 @@ fn wait_signal(process: &mut Process, signal: &Arc<crate::lang::sync::Sync>) -> 
             None => park_on_signal(),
         };
     }
+    if sync::is_closed(*id) {
+        let closed = Some(Value::String(sync::CLOSED.to_string()));
+        return SyncCall::Done(Value::Sync(Arc::new(Sync::Claim(sync::new_claim(*id, closed)))));
+    }
     sync::enlist(*id, pid);
     process.sync_wait = Some(*id);
     park_on_signal()
 }
 
+/// Park until a ticket's place in the list of its signal is woken. The ticket was taken before the
+/// caller looked at its state, so a firing in between is not lost: it is waiting for us here.
+fn wait_ticket(process: &mut Process, id: u64) -> SyncCall {
+    use crate::lang::sync::{self, Sync};
+    let pid = process.sync_id;
+    let claim = |woken: u64, payload| SyncCall::Done(Value::Sync(Arc::new(Sync::Claim(sync::new_claim(woken, payload)))));
+    if let Some((woken, payload)) = sync::take_woken(pid) {
+        process.sync_wait = None;
+        return claim(woken, payload);
+    }
+    if sync::is_closed(id) {
+        process.sync_wait = None;
+        sync::cancel(id, pid);
+        return claim(id, Some(Value::String(sync::CLOSED.to_string())));
+    }
+    process.sync_wait = Some(id);
+    park_on_signal()
+}
+
 /// The shared-memory builtins: cells, signals, claims and guards.
 fn sync_call(process: &mut Process, bytecode: &Bytecode, name: &str, args: &[Value]) -> SyncCall {
-    use crate::lang::sync::{self, Cell, Guard, Sync};
+    use crate::lang::sync::{self, Cell, Sync};
     let fail = |message: &str| SyncCall::Fail(format!("{name}: {message}"));
     let value = |value: Value| SyncCall::Done(value);
     match (name, args) {
@@ -383,9 +406,53 @@ fn sync_call(process: &mut Process, bytecode: &Bytecode, name: &str, args: &[Val
             }
             _ => fail("needs a write guard"),
         },
-        ("signal", []) => value(Value::Sync(Arc::new(Sync::Signal(sync::new_signal())))),
-        ("signal_fire", [signal, rest @ ..]) if rest.len() <= 1 => match sync_of(Some(signal)).map(|s| &**s) {
+        ("signal", []) => {
+            let id = sync::new_signal();
+            let trigger = Value::Sync(Arc::new(Sync::Trigger(sync::Trigger { id })));
+            let wait = Value::Sync(Arc::new(Sync::Signal(id)));
+            value(Value::Array(Arc::new(std::sync::RwLock::new(vec![trigger, wait]))))
+        }
+        ("signal_enlist", [signal]) => match sync_of(Some(signal)).map(|s| &**s) {
             Some(Sync::Signal(id)) => {
+                if !sync::is_closed(*id) {
+                    sync::enlist(*id, process.sync_id);
+                }
+                value(Value::Sync(Arc::new(Sync::Ticket(*id))))
+            }
+            _ => fail("needs the wait side of a signal"),
+        },
+        ("receive_enlist", [signal, Value::Int(tag)]) => match sync_of(Some(signal)).map(|s| &**s) {
+            Some(Sync::Signal(id)) => {
+                if sync::is_closed(*id) {
+                    let closed = Some(Value::String(sync::CLOSED.to_string()));
+                    process.mailbox.push_back(sync::signal_message(*tag, closed));
+                } else {
+                    sync::enlist(*id, process.sync_id);
+                    process.sig_tags.push((*id, *tag));
+                }
+                value(Value::Nil)
+            }
+            _ => fail("needs the wait side of a signal"),
+        },
+        ("signal_leave", []) => {
+            process.leave_signals();
+            value(Value::Nil)
+        }
+        ("ticket_wait", [ticket]) => match sync_of(Some(ticket)).map(|s| &**s) {
+            Some(Sync::Ticket(id)) => wait_ticket(process, *id),
+            _ => fail("needs a ticket"),
+        },
+        ("ticket_cancel", [ticket]) => match sync_of(Some(ticket)).map(|s| &**s) {
+            Some(Sync::Ticket(id)) => {
+                sync::cancel(*id, process.sync_id);
+                process.sync_wait = None;
+                value(Value::Nil)
+            }
+            _ => fail("needs a ticket"),
+        },
+        ("signal_fire", [signal, rest @ ..]) if rest.len() <= 1 => match sync_of(Some(signal)).map(|s| &**s) {
+            Some(Sync::Trigger(trigger)) => {
+                let id = &trigger.id;
                 let payload = match rest.first() {
                     Some(payload) => match crate::lang::frozen::freeze(payload) {
                         Ok(frozen) => Some(frozen),
@@ -395,14 +462,27 @@ fn sync_call(process: &mut Process, bytecode: &Bytecode, name: &str, args: &[Val
                 };
                 value(Value::Bool(sync::fire(*id, payload)))
             }
-            _ => fail("needs a signal"),
+            Some(Sync::Signal(_)) => fail("can't fire the wait side of a signal: only its trigger can"),
+            _ => fail("needs the trigger of a signal"),
         },
         ("signal_wait", [signal]) => match sync_of(Some(signal)) {
-            Some(signal) => wait_signal(process, signal),
+            Some(signal) if matches!(&**signal, Sync::Signal(_)) => wait_signal(process, signal),
+            Some(_) => fail("can't wait on the trigger of a signal: only its signal can"),
             None => fail("needs a signal"),
         },
         ("claim_value", [claim]) => match sync_of(Some(claim)).map(|s| &**s) {
             Some(Sync::Claim(claim)) => value(claim.value()),
+            _ => fail("needs a claim"),
+        },
+        ("claim_release", [claim]) => match sync_of(Some(claim)).map(|s| &**s) {
+            Some(Sync::Claim(claim)) => {
+                claim.release();
+                value(Value::Nil)
+            }
+            _ => fail("needs a claim"),
+        },
+        ("claim_closed", [claim]) => match sync_of(Some(claim)).map(|s| &**s) {
+            Some(Sync::Claim(claim)) => value(Value::Bool(claim.is_closed())),
             _ => fail("needs a claim"),
         },
         ("claim_done", [claim]) => match sync_of(Some(claim)).map(|s| &**s) {

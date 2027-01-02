@@ -68,9 +68,15 @@ pub fn is_frozen(value: &Value) -> bool {
         Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::String(_) | Value::Nil => true,
         Value::V4Int(_) | Value::V4Float(_) | Value::V4Bool(_) => true,
         Value::Frozen(_) => true,
+        Value::Sync(sync) => is_signal_handle(sync),
         Value::Object(object) => object.read().unwrap().locked,
         _ => false,
     }
+}
+
+/// A signal's two sides are counted pointers that hold no heap data, so a frozen value may carry them.
+fn is_signal_handle(sync: &crate::lang::sync::Sync) -> bool {
+    matches!(sync, crate::lang::sync::Sync::Signal(_) | crate::lang::sync::Sync::Trigger(_))
 }
 
 /// Freeze a value: a deep immutable copy. Parts that are frozen already are reused, and a part
@@ -101,7 +107,8 @@ impl Freezer {
             Value::Object(object) => Arc::as_ptr(object) as usize,
             Value::Function(_) => return Err("can't freeze a function".to_string()),
             Value::Handle(_) => return Err("can't freeze a handle".to_string()),
-            Value::Sync(_) => return Err("can't freeze a shared cell or signal".to_string()),
+            Value::Sync(sync) if is_signal_handle(sync) => return Ok(value.clone()),
+            Value::Sync(_) => return Err("can't freeze a shared cell, claim or ticket".to_string()),
             Value::SharedInts(_) | Value::SharedFloats(_) | Value::SharedBools(_) | Value::SharedStruct(_) => {
                 return Err("can't freeze a shared value: it can change".to_string())
             }

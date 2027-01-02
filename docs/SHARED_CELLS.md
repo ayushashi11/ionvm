@@ -3,7 +3,7 @@
 What `lang/sync.rs` provides, and how the language uses it (see the vrka `docs/grammar.md`, `shared static`).
 
 - A **cell** holds one frozen value and a `busy` flag behind one lock. Reads are snapshots.
-- A **signal** is a FIFO list of waiting processes. A firing wakes the oldest only; with nobody waiting it is lost.
+- A **signal** is a FIFO list of waiting processes (see SIGNALS.md for the trigger and sig handles). A firing wakes the oldest only; with nobody waiting it is lost.
 - A writer that wants the cell takes the **guard** (`cell_lock`): enlist on the cell's writer signal, try to set `busy`, park if it is held, run the step again when woken. Releasing clears `busy` and then fires. A guard that is dropped releases, so a holder that dies frees the cell.
 - The lock-free way (`optimistic` in Mesh) is `cell_swap_if` on a snapshot. It parks (`cell_wait_free`) only if the cell is held.
 - Nothing waits by looping. Every wait parks the process on a signal.
