@@ -71,6 +71,7 @@ pub fn read(array: &Value, index: &Value) -> Result<Value, String> {
             let items = items.read().unwrap();
             Value::Float(items[place(index, items.len())?])
         }
+        Value::Frozen(items) => items.get(place(index, items.len())?).unwrap_or(Value::Nil),
         Value::SharedInts(items) => Value::Int(items.load(place(index, items.len())?) as i64),
         Value::SharedFloats(items) => {
             Value::Float(f64::from_bits(items.load(place(index, items.len())?)))
@@ -112,6 +113,7 @@ pub fn write(array: &Value, index: &Value, item: Value) -> Result<(), String> {
             items.store(place(index, items.len())?, float(&item)?.to_bits());
         }
         Value::SharedBools(items) => items.store(place(index, items.len())?, boolean(&item)? as u64),
+        Value::Frozen(_) => return Err(crate::lang::frozen::CHANGE_REFUSED.to_string()),
         other => return Err(format!("can't store an item in {}", describe(other))),
     }
     Ok(())
@@ -135,6 +137,7 @@ fn push(array: &Value, item: &Value) -> Result<Value, String> {
         Value::Array(items) => items.write().unwrap().push(item.clone()),
         Value::IntArray(items) => items.write().unwrap().push(int(item)?),
         Value::FloatArray(items) => items.write().unwrap().push(float(item)?),
+        Value::Frozen(_) => return Err(crate::lang::frozen::CHANGE_REFUSED.to_string()),
         other => return Err(format!("can't push to {}", describe(other))),
     }
     Ok(Value::Nil)

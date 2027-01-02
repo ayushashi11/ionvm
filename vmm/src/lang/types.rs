@@ -235,6 +235,8 @@ pub enum Value {
     /// A struct whose fields are numbers, bools and structs of them, shared: one word per number
     /// or bool, in the layout's order. Also a struct inside one, which shares its block.
     SharedStruct(crate::lang::shared::SharedView) = 17,
+    /// An array that nothing can change, made by `freeze`. Every process can hold it without a copy.
+    Frozen(Arc<crate::lang::frozen::Frozen>) = 18,
 }
 
 
@@ -289,6 +291,7 @@ impl Value {
             (Value::SharedInts(a), Value::SharedInts(b)) | (Value::SharedFloats(a), Value::SharedFloats(b)) => a.is(b),
             (Value::SharedBools(a), Value::SharedBools(b))  => a.is(b),
             (Value::SharedStruct(a), Value::SharedStruct(b)) => a.is(b),
+            (Value::Frozen(a), Value::Frozen(b)) => Arc::ptr_eq(a, b) || a.same(b),
             (Value::Handle(a), Value::Handle(b)) => a.slot == b.slot && a.generation == b.generation,
             (Value::Nil, Value::Nil) => true,
             _ => false,
@@ -314,6 +317,7 @@ impl Value {
             Value::Handle(h) => format!("[Handle {}]", h.slot),
             Value::SharedBools(a) => format!("[Shared len={}]", a.len()),
             Value::SharedStruct(view) => format!("[Shared {}]", view.name()),
+            Value::Frozen(items) => format!("[Frozen len={}]", items.len()),
         }
     }
 }

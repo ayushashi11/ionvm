@@ -168,6 +168,14 @@ mod tests {
     }
 
     #[test]
+    fn a_frozen_value_is_handed_on_as_it_is() {
+        let frozen = crate::lang::frozen::freeze(&array(vec![Value::Int(1), array(vec![Value::Int(2)])])).unwrap();
+        let (copy, _) = copy_value(&frozen);
+        let (Value::Frozen(a), Value::Frozen(b)) = (&frozen, &copy) else { panic!() };
+        assert!(Arc::ptr_eq(a, b), "sending a frozen array copies nothing");
+    }
+
+    #[test]
     fn a_value_that_contains_itself_can_be_copied() {
         let mut object = Object::new(None);
         object.set_property("n", Value::Int(1), Protection::Writeable);

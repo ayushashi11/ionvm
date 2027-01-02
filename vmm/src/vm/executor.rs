@@ -1444,6 +1444,7 @@ fn op_get_index<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Value::Array(arr) => arr.read().unwrap().get(idx_val).cloned().unwrap_or(Value::Nil),
         Value::IntArray(arr) => arr.read().unwrap().get(idx_val).copied().map(Value::Int).unwrap_or(Value::Nil),
         Value::FloatArray(arr) => arr.read().unwrap().get(idx_val).copied().map(Value::Float).unwrap_or(Value::Nil),
+        Value::Frozen(items) => items.get(idx_val).unwrap_or(Value::Nil),
         Value::V4Int(arr) => arr.get(idx_val).copied().map(Value::Int).unwrap_or(Value::Nil),
         Value::V4Float(arr) => arr.get(idx_val).copied().map(Value::Float).unwrap_or(Value::Nil),
         Value::V4Bool(arr) => arr.get(idx_val).copied().map(Value::Bool).unwrap_or(Value::Nil),
@@ -4382,6 +4383,7 @@ fn op_array_len<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Value::Array(a) => a.read().unwrap().len() as i64,
         Value::IntArray(a) => a.read().unwrap().len() as i64,
         Value::FloatArray(a) => a.read().unwrap().len() as i64,
+        Value::Frozen(items) => items.len() as i64,
         Value::V4Int(_) | Value::V4Float(_) | Value::V4Bool(_) => 4,
         Value::SharedInts(items) | Value::SharedFloats(items) | Value::SharedBools(items) => items.len() as i64,
         Value::String(text) => text.len() as i64,
@@ -4427,6 +4429,7 @@ fn op_array_get<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
         Value::Array(a) => a.read().unwrap().get(idx).cloned().unwrap_or(Value::Nil),
         Value::IntArray(a) => a.read().unwrap().get(idx).copied().map(Value::Int).unwrap_or(Value::Nil),
         Value::FloatArray(a) => a.read().unwrap().get(idx).copied().map(Value::Float).unwrap_or(Value::Nil),
+        Value::Frozen(items) => items.get(idx).unwrap_or(Value::Nil),
         _ => Value::Nil,
     };
     save_value_to_operand(ctx.process, &dst_op, val);

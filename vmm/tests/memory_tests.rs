@@ -939,3 +939,61 @@ fn random_programs_with_objects_agree_on_both_engines() {
     eprintln!("{finished} of {runs} programs ran to their end");
     assert!(runs < 100 || finished * 5 > runs, "too few programs run to their end: {finished} of {runs}");
 }
+
+#[test]
+fn a_frozen_array_reads_the_same_on_every_engine() {
+    use Opcode::*;
+    let code = vec![
+        set(c(ints(&[5, 6, 7])), 0),
+        call(named("freeze"), vec![R(0)], 1),
+        op(GetProp, vec![R(1), prop("0"), R(2)]),
+        op(GetIndex, vec![R(2), int(1), R(3)]),
+        op(GetProp, vec![R(2), prop("length"), R(4)]),
+        op(MakeEnv, vec![R(5), RegisterList(vec![3, 4])]),
+    ];
+    let main = main_fn(&[Ty::IntArray, Ty::Any, Ty::Any, Ty::Any, Ty::Any, Ty::Array], code, 5);
+    let result = shown(vec![main, builtin("freeze")]);
+    assert_eq!(result, Ok("[Int(6),Int(3),]".to_string()));
+}
+
+#[test]
+fn a_frozen_array_is_frozen_and_refuses_changes() {
+    use Opcode::*;
+    let run = |change: Vec<Instruction>| {
+        let mut code = vec![
+            set(c(ints(&[5, 6, 7])), 0),
+            call(named("freeze"), vec![R(0)], 1),
+            op(GetProp, vec![R(1), prop("0"), R(2)]),
+        ];
+        code.extend(change);
+        code.push(call(named("is_frozen"), vec![R(2)], 4));
+        code.push(op(MakeEnv, vec![R(5), RegisterList(vec![3, 4])]));
+        let main = main_fn(&[Ty::IntArray, Ty::Any, Ty::Any, Ty::Any, Ty::Any, Ty::Array], code, 5);
+        // Frozen-ness is tracked by the interpreter; native code gets a copy it may change.
+        let vm = IonVM::new(program(vec![main, builtin("freeze"), builtin("is_frozen")])).unwrap();
+        finish(vm).map(|value| show(&value))
+    };
+    assert_eq!(run(vec![op(GetIndex, vec![R(2), int(2), R(3)])]), Ok("[Int(7),Bool(true),]".to_string()));
+    let error = run(vec![op(ArraySet, vec![R(2), int(0), int(9)])]).unwrap_err();
+    assert!(error.contains("frozen"), "{error}");
+}
+
+#[test]
+fn a_frozen_array_goes_to_another_process_without_a_copy() {
+    use Opcode::*;
+    let worker = function("worker", Ty::Any, &[Ty::Any, Ty::Any], Ty::Any, &[Ty::Any], vec![
+        op(GetIndex, vec![Argument(1), int(0), R(0)]),
+        op(Send, vec![Argument(0), R(0)]),
+        op(Ret, vec![int(0)]),
+    ]);
+    let code = vec![
+        set(c(ints(&[5, 6, 7])), 0),
+        call(named("freeze"), vec![R(0)], 1),
+        op(GetProp, vec![R(1), prop("0"), R(2)]),
+        op(Spawn, vec![named("worker"), Offset(2), OperandType::SelfProc, R(2), R(3)]),
+        op(Receive, vec![R(4)]),
+    ];
+    let main = main_fn(&[Ty::IntArray, Ty::Any, Ty::Any, Ty::Any, Ty::Any], code, 4);
+    let vm = IonVM::new(program(vec![main, worker, builtin("freeze")])).unwrap();
+    assert_eq!(finish(vm).map(|value| show(&value)), Ok("Int(5)".to_string()));
+}

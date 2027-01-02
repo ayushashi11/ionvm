@@ -160,6 +160,11 @@ impl<'a> Call<'a> {
                 let items = items.iter().map(|&b| IonValue::bool(b)).collect();
                 self.list_value(items)
             }
+            Value::Frozen(items) => {
+                let items = items.to_values();
+                let items = items.iter().map(|item| self.copy(item, depth - 1)).collect::<Result<_, _>>()?;
+                self.list_value(items)
+            }
             Value::Array(items) => {
                 let items = items.read().unwrap().clone();
                 let items = items.iter().map(|item| self.copy(item, depth - 1)).collect::<Result<_, _>>()?;

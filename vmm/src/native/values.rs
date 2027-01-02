@@ -99,6 +99,9 @@ struct Builder<'a> {
     /// Where the copy of each container is.
     places: HashMap<usize, usize>,
     waiting: Vec<(Value, usize)>,
+    /// Mutable copies of frozen arrays made on the way in; kept until the image is done so that
+    /// no address in `places` is reused.
+    keep: Vec<Value>,
 }
 
 impl Image {
@@ -108,7 +111,7 @@ impl Image {
             return Some(Image { root: Some(plain), ..Image::default() });
         }
         let mut builder =
-            Builder { runtime, image: Image::default(), places: HashMap::new(), waiting: Vec::new() };
+            Builder { runtime, image: Image::default(), places: HashMap::new(), waiting: Vec::new(), keep: Vec::new() };
         let place = builder.object(value)?;
         // The parts wait in a list, so a very deep value can't overflow the stack.
         while let Some((value, place)) = builder.waiting.pop() {
@@ -126,6 +129,13 @@ impl Image {
 impl Builder<'_> {
     /// Make room for the object of a value, once. Returns its place.
     fn object(&mut self, value: &Value) -> Option<usize> {
+        // Native code has its own heap: a frozen array comes in as a copy that can change, as a
+        // `static` did before (the frozen value itself is untouched).
+        if let Value::Frozen(_) = value {
+            let copy = crate::lang::frozen::thaw(value).ok()?;
+            self.keep.push(copy.clone());
+            return self.object(&copy);
+        }
         let address = match value {
             Value::Array(items) => Arc::as_ptr(items) as usize,
             Value::IntArray(items) => Arc::as_ptr(items) as usize,
