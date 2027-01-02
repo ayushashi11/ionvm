@@ -48,7 +48,9 @@ impl Cell {
     /// A cell holding a frozen copy of `value`.
     pub fn new(value: &Value) -> Result<Cell, String> {
         let value = freeze(value)?;
-        Ok(Cell { state: Mutex::new(CellState { value, busy: false }), writers: new_signal() })
+        let writers = new_signal();
+        signals().cells.insert(writers);
+        Ok(Cell { state: Mutex::new(CellState { value, busy: false }), writers })
     }
 
     fn lock(&self) -> MutexGuard<'_, CellState> {
@@ -252,6 +254,8 @@ struct Signals {
     woken: HashMap<usize, (u64, Option<Value>)>,
     /// Woken processes that a worker must move out of the waiting set.
     pending: Vec<usize>,
+    /// What a signal is for, for a deadlock report: the writers' signal of a cell.
+    cells: std::collections::HashSet<u64>,
 }
 
 static SIGNALS: std::sync::OnceLock<Mutex<Signals>> = std::sync::OnceLock::new();
@@ -264,6 +268,15 @@ pub fn new_signal() -> u64 {
     let mut table = signals();
     table.next += 1;
     table.next
+}
+
+/// What a process that waits on `signal` waits for, in words.
+pub fn describe(signal: u64) -> String {
+    if signals().cells.contains(&signal) {
+        format!("a shared cell to be released (signal #{signal})")
+    } else {
+        format!("a firing of signal #{signal}")
+    }
 }
 
 /// Join the waiters of `signal`, at the end.

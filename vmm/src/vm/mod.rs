@@ -167,6 +167,45 @@ impl Scheduler {
         }
     }
 
+    /// Is every live process parked with nothing left to wake it? Some process must be waiting on a
+    /// signal or a cell (a plain wait for a message that nobody can send is left alone, as it
+    /// always was), and none may have a timeout, wait for an outside event, or be running or ready.
+    /// Then the words that say who waits for what.
+    fn find_deadlock(&self, state: &SchedulerState) -> Option<String> {
+        let waiting = &state.waiting_processes;
+        if waiting.is_empty() || !state.ready_queue.is_empty() || state.active_processes != waiting.len() {
+            return None;
+        }
+        let mut lines = Vec::new();
+        let mut on_signal = false;
+        for (pid, (process, wait)) in waiting {
+            if wait.timeout.is_some() {
+                return None;
+            }
+            let what = match &wait.reason {
+                WaitReason::Signal => {
+                    on_signal = true;
+                    match process.sync_wait {
+                        Some(signal) => format!("waits for {}", crate::lang::sync::describe(signal)),
+                        None => "waits for a signal".to_string(),
+                    }
+                }
+                WaitReason::AnyMessage | WaitReason::Scan => "waits for a message".to_string(),
+                _ => return None,
+            };
+            lines.push((*pid, what));
+        }
+        if !on_signal {
+            return None;
+        }
+        lines.sort();
+        let mut report = String::from("deadlock: every live process is waiting, and nothing is left to wake them");
+        for (pid, what) in lines {
+            report.push_str(&format!("\n  process {pid} {what}"));
+        }
+        Some(report)
+    }
+
     pub fn wake_timeout(&self, pid: usize, wait_id: u64) {
         let mut state = self.state.lock().unwrap();
         if let Some((_, wait_state)) = state.waiting_processes.get(&pid) {
@@ -203,6 +242,19 @@ pub fn worker_loop(sched: Arc<Scheduler>) {
         while state.ready_queue.is_empty() {
             if state.active_processes == 0 {
                 sched.cond.notify_all();
+                return;
+            }
+            if let Some(report) = sched.find_deadlock(&state) {
+                eprintln!("[IonVM] {report}");
+                if state.last_error.is_none() {
+                    state.last_error = Some(report);
+                }
+                // The parked processes are given up: their claims and guards are released.
+                let parked: Vec<_> = state.waiting_processes.drain().collect();
+                state.active_processes = 0;
+                sched.cond.notify_all();
+                drop(state);
+                drop(parked);
                 return;
             }
             state = sched.cond.wait(state).unwrap();
