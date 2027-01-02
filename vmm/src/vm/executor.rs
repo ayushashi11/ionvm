@@ -399,6 +399,13 @@ fn sync_call(process: &mut Process, bytecode: &Bytecode, name: &str, args: &[Val
             },
             _ => fail("needs a write guard"),
         },
+        ("cell_store", [guard, new]) => match sync_of(Some(guard)).map(|s| &**s) {
+            Some(Sync::Guard(guard)) => match guard.store(new) {
+                Ok(()) => value(Value::Nil),
+                Err(message) => SyncCall::Fail(message),
+            },
+            _ => fail("needs a write guard"),
+        },
         ("cell_release", [guard]) => match sync_of(Some(guard)).map(|s| &**s) {
             Some(Sync::Guard(guard)) => {
                 guard.release();

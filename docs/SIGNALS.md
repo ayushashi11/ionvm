@@ -25,8 +25,13 @@ while a process runs, a trigger can stay alive in a dead register until it is re
 (or returns at once if a firing already came) and gives a claim; `ticket_cancel(t)` leaves, and a
 firing it already held goes to the next waiter; `claim_release(c)` gives a firing on without using
 it. `wait sig until cond:` in vrka is these in a loop. The waiter is on the list before it looks at
-the state, so a firing in between is not lost; it parks, it never spins. The block after the check is
-not atomic with it.
+the state, so a firing in between is not lost; it parks, it never spins.
+
+If the condition reads `shared static`s, vrka holds them (`cell_lock`, in name order, before it
+enlists) for the check and then for the block, and lets go before it parks. The block changes them
+with `cell_store` (a store that keeps the hold), and the hold ends with `cell_release`. So the check
+and the take are one step. Nothing waits on a second lock while holding the first: the compiler
+refuses a block that waits, receives, spawns, leaves early or changes a static it does not hold.
 
 ## `receive:` with `wait` arms
 A process can be enlisted on several signals at once (`Process::sig_tags`: signal id and the tag of
