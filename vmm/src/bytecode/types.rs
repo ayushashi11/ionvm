@@ -226,6 +226,7 @@ pub fn describe(value: &Value) -> String {
         Value::SharedBools(_) => "shared [bool]".to_string(),
         Value::SharedStruct(view) => format!("shared {}", view.name()),
         Value::Frozen(_) => "frozen array".to_string(),
+        Value::Sync(_) => "shared cell or signal".to_string(),
         Value::V4Int(_) | Value::V4Float(_) | Value::V4Bool(_) => "vector".to_string(),
         Value::Function(_) => "function".to_string(),
         Value::Handle(_) => "handle".to_string(),
