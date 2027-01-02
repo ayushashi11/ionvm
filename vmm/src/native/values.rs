@@ -90,6 +90,8 @@ pub(super) struct Image {
     /// The words that hold an address, for now counted in words from the start.
     addresses: Vec<usize>,
     shared: Vec<(usize, Shared)>,
+    /// Cells, signals, claims and guards, each held by the object at this place.
+    syncs: Vec<(usize, Arc<crate::lang::sync::Sync>)>,
     root: Option<Any>,
 }
 
@@ -143,6 +145,11 @@ impl Builder<'_> {
             Value::Object(object) => Arc::as_ptr(object) as usize,
             Value::Function(function) => Arc::as_ptr(function) as usize,
             Value::String(text) => return Some(self.text(text)),
+            Value::Sync(sync) => {
+                let place = self.room(header(SYNC, 0), SHARED_SIZE);
+                self.image.syncs.push((place, sync.clone()));
+                return Some(place);
+            }
             Value::SharedInts(shared) => return Some(self.shared(header(SHARED_INTS, 0), shared)),
             Value::SharedFloats(shared) => return Some(self.shared(header(SHARED_FLOATS, 0), shared)),
             Value::SharedBools(shared) => return Some(self.shared(header(SHARED_BOOLS, 0), shared)),
@@ -441,6 +448,10 @@ impl Machine<'_> {
                 *start.add(at + 2) = length as u64;
                 self.heap.add_shared(start.add(*at) as usize);
             }
+            for (at, sync) in &image.syncs {
+                *start.add(at + 1) = Arc::into_raw(sync.clone()) as u64;
+                self.heap.add_shared(start.add(*at) as usize);
+            }
             Ok(Any::object(start.add(root.payload as usize)))
         }
     }
@@ -529,6 +540,7 @@ impl Machine<'_> {
                     return format!("shared {}", self.runtime.shapes.layout(layout).name);
                 }
                 FUNCTION => "function",
+                SYNC => "shared cell or signal",
                 RECORD => "record",
                 _ => &shapes[id(unsafe { *value.address().unwrap() }) as usize].layout.name,
             },
@@ -611,6 +623,13 @@ impl Exporter<'_> {
                 FLOAT_ARRAY => {
                     let items = std::slice::from_raw_parts(items_at(object).cast::<f64>(), length());
                     Value::FloatArray(Arc::new(RwLock::new(items.to_vec())))
+                }
+                SYNC => {
+                    let mine = Arc::from_raw(*object.add(1) as *const crate::lang::sync::Sync);
+                    let copy = mine.clone();
+                    // The object in the heap keeps its hold.
+                    std::mem::forget(mine);
+                    return Value::Sync(copy);
                 }
                 kind if is_shared(kind) => {
                     let mine = Shared::from_raw(length() as *const _, *object.add(2) as usize);

@@ -1380,6 +1380,10 @@ impl<'a, 'b> Translator<'a, 'b> {
             }
             ("shared_swap_if", _) => self.ask(Help::SwapIf, 0, &args, &Ty::Any),
             ("len", [Val::Ref(object, ty)]) if kind_of(ty).is_some() => Val::Int(self.length(*object, ty)),
+            _ if super::plan::SYNC_BUILTINS.contains(&name) => {
+                let name = self.build.name(name);
+                self.ask(Help::Sync, name, &args, &Ty::Any)
+            }
             _ => {
                 let name = self.build.name(name);
                 self.ask(Help::Builtin, name, &args, &Ty::Any)

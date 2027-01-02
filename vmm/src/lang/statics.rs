@@ -10,7 +10,7 @@
 //! other's statics.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::lang::frozen::freeze;
 use crate::lang::types::Value;
@@ -40,6 +40,28 @@ pub fn get(program: usize, name: &str) -> Option<Value> {
 /// The frozen template of the static `name`, shared and not copied.
 pub fn get_frozen(program: usize, name: &str) -> Option<Value> {
     table().lock().unwrap().get(&(program, name.to_string())).cloned()
+}
+
+type Cells = Mutex<HashMap<(usize, String), Arc<crate::lang::sync::Sync>>>;
+
+fn cells() -> &'static Cells {
+    static CELLS: OnceLock<Cells> = OnceLock::new();
+    CELLS.get_or_init(Default::default)
+}
+
+/// Make the cell of the `shared static` `name`, holding a frozen copy of `value`. Every process
+/// that asks for it gets this one cell. A second call replaces it (start-up code runs once).
+pub fn init_shared(program: usize, name: &str, value: &Value) -> Result<(), String> {
+    let cell = crate::lang::sync::Cell::new(value)
+        .map_err(|reason| format!("shared static '{name}' can't be frozen: {reason}"))?;
+    let cell = Arc::new(crate::lang::sync::Sync::Cell(cell));
+    cells().lock().unwrap().insert((program, name.to_string()), cell);
+    Ok(())
+}
+
+/// The cell of the `shared static` `name`.
+pub fn get_shared(program: usize, name: &str) -> Option<Arc<crate::lang::sync::Sync>> {
+    cells().lock().unwrap().get(&(program, name.to_string())).cloned()
 }
 
 #[cfg(test)]

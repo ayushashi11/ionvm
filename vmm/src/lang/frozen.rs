@@ -101,6 +101,7 @@ impl Freezer {
             Value::Object(object) => Arc::as_ptr(object) as usize,
             Value::Function(_) => return Err("can't freeze a function".to_string()),
             Value::Handle(_) => return Err("can't freeze a handle".to_string()),
+            Value::Sync(_) => return Err("can't freeze a shared cell or signal".to_string()),
             Value::SharedInts(_) | Value::SharedFloats(_) | Value::SharedBools(_) | Value::SharedStruct(_) => {
                 return Err("can't freeze a shared value: it can change".to_string())
             }

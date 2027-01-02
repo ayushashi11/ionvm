@@ -214,6 +214,7 @@ impl<'a> Call<'a> {
                 self.record_value(name.as_bytes(), names, values)
             }
             Value::Function(_) => self.by_handle(ION_FUNCTION, value.clone()),
+            Value::Sync(_) => return Err("a shared cell or signal can't go to a plugin".to_string()),
             Value::Handle(h) => {
                 let key = IonHandle { slot: h.slot, generation: h.generation };
                 self.handles.insert(key, Arc::clone(h));

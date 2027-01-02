@@ -210,6 +210,10 @@ unsafe impl Send for Heap {}
 unsafe fn free_shared(address: usize) {
     unsafe {
         let object = address as *const u64;
+        if kind(*object) == SYNC {
+            drop(std::sync::Arc::from_raw(*object.add(1) as *const crate::lang::sync::Sync));
+            return;
+        }
         drop(Shared::from_raw(*object.add(1) as *const _, *object.add(2) as usize));
     }
 }
@@ -331,7 +335,7 @@ unsafe fn size_of(object: *const u64, shapes: &Shapes) -> usize {
             RECORD => RECORD_SIZE,
             OBJECT => shapes.shapes[id(header) as usize].size,
             FUNCTION => FUNCTION_SIZE,
-            SHARED_INTS | SHARED_FLOATS | SHARED_BOOLS => SHARED_SIZE,
+            SHARED_INTS | SHARED_FLOATS | SHARED_BOOLS | SYNC => SHARED_SIZE,
             SHARED_STRUCT => SHARED_STRUCT_SIZE,
             _ => broken(header),
         }

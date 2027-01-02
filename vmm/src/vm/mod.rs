@@ -35,6 +35,9 @@ pub struct Scheduler {
     pub function_indices: Arc<HashMap<String, usize>>,
     /// Machine code for the functions that have it. `None` runs everything in the interpreter.
     pub native: Option<NativeProgram>,
+    /// Tells this VM's processes from those of another VM in the same OS process, for the table
+    /// of signals (`lang::sync`), which is shared by all of them.
+    pub vm_id: usize,
 }
 
 /// A process that is about to call `function`.
@@ -45,8 +48,10 @@ fn new_process(
     function: usize,
     value: Option<&Arc<RwLock<Function>>>,
     args: Vec<Value>,
+    vm_id: usize,
 ) -> Result<Process, String> {
     let mut process = Process::new(pid, PROC_REDUCTIONS);
+    process.sync_id = crate::lang::sync::key(vm_id, pid);
     match native.and_then(|native| native.start(bytecode, function, value, &args, pid, true)) {
         Some(call) => process.native = Some(call?),
         None => {
@@ -99,7 +104,7 @@ impl Scheduler {
             state.next_pid - 1
         };
         crate::lang::handle::give(handles, from, pid);
-        let mut proc = new_process(pid, &self.bytecode, self.native.as_ref(), fn_idx, function.as_ref(), args)?;
+        let mut proc = new_process(pid, &self.bytecode, self.native.as_ref(), fn_idx, function.as_ref(), args, self.vm_id)?;
         if let (Some(frame), Some(function)) = (proc.frame_stack.last_mut(), function) {
             frame.closure_env = function.read().unwrap().closure_env.clone();
             frame.bound_function = Some(function);
@@ -146,6 +151,22 @@ impl Scheduler {
         Ok(())
     }
 
+    /// Move the processes that a firing woke from the waiting set to the ready queue. A process
+    /// that is not parked yet finds its wake-up when it parks (`has_news`).
+    pub(crate) fn wake_signalled(&self, state: &mut SchedulerState) {
+        for pid in crate::lang::sync::take_pending(self.vm_id) {
+            if let Some((mut process, wait)) = state.waiting_processes.remove(&pid) {
+                if wait.reason == WaitReason::Signal {
+                    process.state = ProcessState::Running;
+                    state.ready_queue.push_back(process);
+                    self.cond.notify_one();
+                } else {
+                    state.waiting_processes.insert(pid, (process, wait));
+                }
+            }
+        }
+    }
+
     pub fn wake_timeout(&self, pid: usize, wait_id: u64) {
         let mut state = self.state.lock().unwrap();
         if let Some((_, wait_state)) = state.waiting_processes.get(&pid) {
@@ -178,12 +199,14 @@ impl Scheduler {
 pub fn worker_loop(sched: Arc<Scheduler>) {
     loop {
         let mut state = sched.state.lock().unwrap();
+        sched.wake_signalled(&mut state);
         while state.ready_queue.is_empty() {
             if state.active_processes == 0 {
                 sched.cond.notify_all();
                 return;
             }
             state = sched.cond.wait(state).unwrap();
+            sched.wake_signalled(&mut state);
             if state.active_processes == 0 && state.ready_queue.is_empty() {
                 sched.cond.notify_all();
                 return;
@@ -201,6 +224,7 @@ pub fn worker_loop(sched: Arc<Scheduler>) {
             let result = executor::run_turn(&sched.bytecode, &mut process, &sched);
 
             state = sched.state.lock().unwrap();
+            sched.wake_signalled(&mut state);
             if let Some(pending) = state.running_mailboxes.remove(&process.id) {
                 process.mailbox.extend(pending);
             }
@@ -248,6 +272,7 @@ pub fn worker_loop(sched: Arc<Scheduler>) {
                 }
                 process.state = ProcessState::Terminated;
                 crate::lang::handle::end(process.id);
+                crate::lang::sync::process_end(process.sync_id);
                 state.active_processes = state.active_processes.saturating_sub(1);
                 if let Some(observers) = state.process_monitors.remove(&process.id) {
                     for obs_pid in observers {
@@ -278,6 +303,7 @@ pub fn worker_loop(sched: Arc<Scheduler>) {
                 }
                 process.state = ProcessState::Terminated;
                 crate::lang::handle::end(process.id);
+                crate::lang::sync::process_end(process.sync_id);
                 state.active_processes = state.active_processes.saturating_sub(1);
                 if state.active_processes == 0 {
                     sched.cond.notify_all();
@@ -370,8 +396,9 @@ impl IonVM {
 
         let mut ready_queue = VecDeque::new();
         let main_proc_id = 0;
+        let vm_id = crate::lang::sync::new_vm();
         let main_proc =
-            new_process(main_proc_id, &bytecode, native.as_ref(), main_fn_index, None, Vec::new())?;
+            new_process(main_proc_id, &bytecode, native.as_ref(), main_fn_index, None, Vec::new(), vm_id)?;
         ready_queue.push_back(main_proc);
 
         let state = SchedulerState {
@@ -388,6 +415,7 @@ impl IonVM {
 
 
         let scheduler = Arc::new(Scheduler {
+            vm_id,
             state: Mutex::new(state),
             cond: Condvar::new(),
             bytecode: Arc::new(bytecode),

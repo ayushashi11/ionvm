@@ -165,6 +165,7 @@ impl ProcessSite<'_> {
             frame.bound_function = Some(Arc::clone(function));
         }
         let mut inner = Process::new(self.process.id, crate::vm::PROC_REDUCTIONS);
+        inner.sync_id = self.process.sync_id;
         inner.frame_stack.push(frame);
         let result = loop {
             inner.reductions = crate::vm::PROC_REDUCTIONS;
@@ -220,6 +221,210 @@ impl builtin::native::Site for ProcessSite<'_> {
                 None => Err(format!("function '{name}' not found")),
             },
         }
+    }
+}
+
+/// What a shared-memory builtin (`lang::sync`) did.
+enum SyncCall {
+    Done(Value),
+    /// The process waits; the call runs again when it wakes.
+    Park,
+    Fail(String),
+    /// Not one of ours.
+    Other,
+}
+
+fn park_on_signal() -> SyncCall {
+    SyncCall::Park
+}
+
+fn wait_for_signal() -> ExecutionResult {
+    ExecutionResult::Wait(Box::new(WaitState {
+        wait_id: 0,
+        reason: WaitReason::Signal,
+        timeout: None,
+        dst_reg: None,
+        timeout_val: None,
+    }))
+}
+
+fn sync_of(value: Option<&Value>) -> Option<&Arc<crate::lang::sync::Sync>> {
+    match value {
+        Some(Value::Sync(sync)) => Some(sync),
+        _ => None,
+    }
+}
+
+/// Enlist on `signal`, then try to take the cell's writer hold (enlist-then-check, so a release
+/// that fires before this process is listening can't strand it). On a wake-up the call runs again.
+fn lock_cell(process: &mut Process, cell: &Arc<crate::lang::sync::Sync>) -> SyncCall {
+    use crate::lang::sync::{self, Guard, Sync};
+    let Sync::Cell(inner) = &**cell else { return SyncCall::Fail("cell_lock needs a shared cell".to_string()) };
+    let pid = process.sync_id;
+    if let Some(signal) = process.sync_wait {
+        if sync::take_woken(pid).is_none() && sync::is_listed(signal, pid) {
+            return park_on_signal(); // woken by nothing: still listed
+        }
+        process.sync_wait = None;
+    }
+    sync::enlist(inner.writers, pid);
+    match Guard::take(cell) {
+        Some(guard) => {
+            sync::cancel(inner.writers, pid);
+            SyncCall::Done(Value::Sync(Arc::new(Sync::Guard(guard))))
+        }
+        None => {
+            process.sync_wait = Some(inner.writers);
+            park_on_signal()
+        }
+    }
+}
+
+/// Wait until the cell is not held, without spinning: enlist on the writer signal, then check
+/// (so a release that fires first can't be missed), then park. Whoever is woken while the cell is
+/// free fires once more, so the waiters behind it look too: a woken plain writer takes no hold of
+/// its own, and so would never wake them otherwise.
+fn wait_cell_free(process: &mut Process, cell: &Arc<crate::lang::sync::Sync>) -> SyncCall {
+    use crate::lang::sync::{self, Sync};
+    let Sync::Cell(inner) = &**cell else { return SyncCall::Fail("cell_wait_free needs a shared cell".to_string()) };
+    let pid = process.sync_id;
+    if let Some(signal) = process.sync_wait {
+        if sync::take_woken(pid).is_some() {
+            process.sync_wait = None;
+            sync::fire(inner.writers, None);
+            return SyncCall::Done(Value::Nil);
+        }
+        if sync::is_listed(signal, pid) {
+            return park_on_signal();
+        }
+        process.sync_wait = None;
+    }
+    sync::enlist(inner.writers, pid);
+    if !inner.is_busy() {
+        sync::cancel(inner.writers, pid);
+        return SyncCall::Done(Value::Nil);
+    }
+    process.sync_wait = Some(inner.writers);
+    park_on_signal()
+}
+
+fn wait_signal(process: &mut Process, signal: &Arc<crate::lang::sync::Sync>) -> SyncCall {
+    use crate::lang::sync::{self, Claim, Sync};
+    let Sync::Signal(id) = &**signal else { return SyncCall::Fail("signal_wait needs a signal".to_string()) };
+    let pid = process.sync_id;
+    if process.sync_wait.is_some() {
+        return match sync::take_woken(pid) {
+            Some((woken, payload)) => {
+                process.sync_wait = None;
+                SyncCall::Done(Value::Sync(Arc::new(Sync::Claim(sync::new_claim(woken, payload)))))
+            }
+            None => park_on_signal(),
+        };
+    }
+    sync::enlist(*id, pid);
+    process.sync_wait = Some(*id);
+    park_on_signal()
+}
+
+/// The shared-memory builtins: cells, signals, claims and guards.
+fn sync_call(process: &mut Process, bytecode: &Bytecode, name: &str, args: &[Value]) -> SyncCall {
+    use crate::lang::sync::{self, Cell, Guard, Sync};
+    let fail = |message: &str| SyncCall::Fail(format!("{name}: {message}"));
+    let value = |value: Value| SyncCall::Done(value);
+    match (name, args) {
+        ("cell", [initial]) => match Cell::new(initial) {
+            Ok(cell) => value(Value::Sync(Arc::new(Sync::Cell(cell)))),
+            Err(message) => SyncCall::Fail(message),
+        },
+        ("cell_get", [cell]) => match sync_of(Some(cell)).map(|s| &**s) {
+            Some(Sync::Cell(cell)) => value(cell.get()),
+            _ => fail("needs a shared cell"),
+        },
+        ("cell_set", [cell, new]) => match sync_of(Some(cell)).map(|s| &**s) {
+            Some(Sync::Cell(cell)) => match cell.set(new) {
+                Ok(ok) => value(Value::Bool(ok)),
+                Err(message) => SyncCall::Fail(message),
+            },
+            _ => fail("needs a shared cell"),
+        },
+        ("cell_swap_if", [cell, old, new]) => match sync_of(Some(cell)).map(|s| &**s) {
+            Some(Sync::Cell(cell)) => match cell.swap_if(old, new) {
+                Ok(ok) => value(Value::Bool(ok)),
+                Err(message) => SyncCall::Fail(message),
+            },
+            _ => fail("needs a shared cell"),
+        },
+        ("cell_lock", [cell]) => match sync_of(Some(cell)) {
+            Some(cell) => lock_cell(process, cell),
+            None => fail("needs a shared cell"),
+        },
+        ("cell_wait_free", [cell]) => match sync_of(Some(cell)) {
+            Some(cell) => wait_cell_free(process, cell),
+            None => fail("needs a shared cell"),
+        },
+        ("cell_read", [guard]) => match sync_of(Some(guard)).map(|s| &**s) {
+            Some(Sync::Guard(guard)) => value(guard.get()),
+            _ => fail("needs a write guard"),
+        },
+        ("cell_unlock", [guard, new]) => match sync_of(Some(guard)).map(|s| &**s) {
+            Some(Sync::Guard(guard)) => match guard.store(new) {
+                Ok(()) => {
+                    guard.release();
+                    value(Value::Nil)
+                }
+                Err(message) => SyncCall::Fail(message),
+            },
+            _ => fail("needs a write guard"),
+        },
+        ("cell_release", [guard]) => match sync_of(Some(guard)).map(|s| &**s) {
+            Some(Sync::Guard(guard)) => {
+                guard.release();
+                value(Value::Nil)
+            }
+            _ => fail("needs a write guard"),
+        },
+        ("signal", []) => value(Value::Sync(Arc::new(Sync::Signal(sync::new_signal())))),
+        ("signal_fire", [signal, rest @ ..]) if rest.len() <= 1 => match sync_of(Some(signal)).map(|s| &**s) {
+            Some(Sync::Signal(id)) => {
+                let payload = match rest.first() {
+                    Some(payload) => match crate::lang::frozen::freeze(payload) {
+                        Ok(frozen) => Some(frozen),
+                        Err(message) => return SyncCall::Fail(message),
+                    },
+                    None => None,
+                };
+                value(Value::Bool(sync::fire(*id, payload)))
+            }
+            _ => fail("needs a signal"),
+        },
+        ("signal_wait", [signal]) => match sync_of(Some(signal)) {
+            Some(signal) => wait_signal(process, signal),
+            None => fail("needs a signal"),
+        },
+        ("claim_value", [claim]) => match sync_of(Some(claim)).map(|s| &**s) {
+            Some(Sync::Claim(claim)) => value(claim.value()),
+            _ => fail("needs a claim"),
+        },
+        ("claim_done", [claim]) => match sync_of(Some(claim)).map(|s| &**s) {
+            Some(Sync::Claim(claim)) => {
+                claim.done();
+                value(Value::Nil)
+            }
+            _ => fail("needs a claim"),
+        },
+        ("shared_static_init", [Value::String(name), initial]) => {
+            match crate::lang::statics::init_shared(builtin::program_key(Some(bytecode)), name, initial) {
+                Ok(()) => value(Value::Nil),
+                Err(message) => SyncCall::Fail(message),
+            }
+        }
+        ("shared_static", [Value::String(name)]) => {
+            match crate::lang::statics::get_shared(builtin::program_key(Some(bytecode)), name) {
+                Some(cell) => value(Value::Sync(cell)),
+                None => fail("this shared static was never set up"),
+            }
+        }
+        _ => SyncCall::Other,
     }
 }
 
@@ -282,6 +487,30 @@ fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
                 return Some(ExecutionResult::Error(message));
             }
         }
+        if let Some((name, args)) = call.sync_pending.take() {
+            // A shared-memory step that had to wait: it runs again now that the process woke.
+            match sync_call(ctx.process, ctx.bytecode, &name, &args) {
+                SyncCall::Done(value) => {
+                    let call = ctx.process.native.as_mut().unwrap();
+                    if let Err(message) = call.give(program, ctx.bytecode, &value, &Ty::Any, &name) {
+                        return Some(ExecutionResult::Error(message));
+                    }
+                }
+                SyncCall::Park => {
+                    ctx.process.native.as_mut().unwrap().sync_pending = Some((name, args));
+                    return Some(wait_for_signal());
+                }
+                SyncCall::Fail(message) => {
+                    ctx.process.native = None;
+                    return Some(ExecutionResult::Error(message));
+                }
+                SyncCall::Other => {
+                    ctx.process.native = None;
+                    return Some(ExecutionResult::Error(format!("no shared-memory function '{name}'")));
+                }
+            }
+        }
+        let call = ctx.process.native.as_mut().unwrap();
         let need = match call.resume(program, ctx.bytecode, &mut ctx.process.reductions, &mut ctx.process.spare_stack) {
             Outcome::Yielded => return Some(ExecutionResult::Continue),
             Outcome::Finished(value) => {
@@ -352,6 +581,21 @@ fn run_native(ctx: &mut ExecutionContext<'_>) -> Option<ExecutionResult> {
                 ctx.process.native.as_mut().unwrap().receiving = true;
                 continue;
             }
+            Need::Sync { name, args } => match sync_call(ctx.process, ctx.bytecode, &name, &args) {
+                SyncCall::Done(value) => (value, Ty::Any),
+                SyncCall::Park => {
+                    ctx.process.native.as_mut().unwrap().sync_pending = Some((name, args));
+                    return Some(wait_for_signal());
+                }
+                SyncCall::Fail(message) => {
+                    ctx.process.native = None;
+                    return Some(ExecutionResult::Error(message));
+                }
+                SyncCall::Other => {
+                    ctx.process.native = None;
+                    return Some(ExecutionResult::Error(format!("no shared-memory function '{name}'")));
+                }
+            },
             Need::Mailbox { op, args } => {
                 use crate::native::MailboxOp;
                 match op {
@@ -818,7 +1062,14 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                         None => match call_plugin(ctx, &fn_name, &args) {
                             Some(Ok(value)) => value,
                             Some(Err(message)) => return ExecutionResult::Error(message),
-                            None => process_builtin(ctx.process, ctx.bytecode, &fn_name, &args).unwrap_or(Value::Nil),
+                            None => match sync_call(ctx.process, ctx.bytecode, &fn_name, &args) {
+                                SyncCall::Done(value) => value,
+                                SyncCall::Park => return wait_for_signal(),
+                                SyncCall::Fail(message) => return ExecutionResult::Error(message),
+                                SyncCall::Other => {
+                                    process_builtin(ctx.process, ctx.bytecode, &fn_name, &args).unwrap_or(Value::Nil)
+                                }
+                            },
                         },
                     };
                     save_value_to_operand(ctx.process, &dst_op, res);
@@ -846,6 +1097,16 @@ fn op_call<'a>(ctx: &'a mut ExecutionContext<'a>) -> ExecutionResult {
                     None => {}
                 }
                 let name = &name;
+                match sync_call(ctx.process, ctx.bytecode, name, &args) {
+                    SyncCall::Done(res) => {
+                        save_value_to_operand(ctx.process, &dst_op, res);
+                        ctx.process.frame_stack.last_mut().unwrap().pc += 1;
+                        become fetch_and_dispatch(ctx);
+                    }
+                    SyncCall::Park => return wait_for_signal(),
+                    SyncCall::Fail(message) => return ExecutionResult::Error(message),
+                    SyncCall::Other => {}
+                }
                 if let Some(res) = process_builtin(ctx.process, ctx.bytecode, name, &args) {
                     save_value_to_operand(ctx.process, &dst_op, res);
                     ctx.process.frame_stack.last_mut().unwrap().pc += 1;

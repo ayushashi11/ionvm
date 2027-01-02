@@ -15,7 +15,7 @@ use crate::lang::types::{Object, Property, Protection, Value};
 impl ToFfiValue for Value {
     fn to_ffi(&self) -> FfiValue {
         match self {
-            Value::Nil | Value::Handle(_) => FfiValue::Unit,
+            Value::Nil | Value::Handle(_) | Value::Sync(_) => FfiValue::Unit,
             Value::Bool(b) => FfiValue::Boolean(*b),
             Value::Int(i) => FfiValue::Integer(*i),
             Value::Float(f) => FfiValue::Float(*f),

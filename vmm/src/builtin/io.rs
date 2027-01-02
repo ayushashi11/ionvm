@@ -134,6 +134,7 @@ fn write_serialized_value<W: Write>(
 
         Value::Nil => writer.write_all(b"null"),
 
+        Value::Sync(_) => write_json_string(writer, "[Shared cell or signal]", false),
         Value::Handle(handle) => write_json_string(writer, &format!("[Handle {}]", handle.slot), false),
 
         Value::Function(f) => {

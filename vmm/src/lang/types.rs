@@ -240,6 +240,8 @@ pub enum Value {
     SharedStruct(crate::lang::shared::SharedView) = 17,
     /// An array that nothing can change, made by `freeze`. Every process can hold it without a copy.
     Frozen(Arc<crate::lang::frozen::Frozen>) = 18,
+    /// A shared cell, a signal, a claim or a write guard: see `lang::sync`. Shared, never copied.
+    Sync(Arc<crate::lang::sync::Sync>) = 19,
 }
 
 
@@ -295,6 +297,7 @@ impl Value {
             (Value::SharedBools(a), Value::SharedBools(b))  => a.is(b),
             (Value::SharedStruct(a), Value::SharedStruct(b)) => a.is(b),
             (Value::Frozen(a), Value::Frozen(b)) => Arc::ptr_eq(a, b) || a.same(b),
+            (Value::Sync(a), Value::Sync(b)) => Arc::ptr_eq(a, b),
             (Value::Handle(a), Value::Handle(b)) => a.slot == b.slot && a.generation == b.generation,
             (Value::Nil, Value::Nil) => true,
             _ => false,
@@ -321,6 +324,7 @@ impl Value {
             Value::SharedBools(a) => format!("[Shared len={}]", a.len()),
             Value::SharedStruct(view) => format!("[Shared {}]", view.name()),
             Value::Frozen(items) => format!("[Frozen len={}]", items.len()),
+            Value::Sync(_) => "[Shared cell or signal]".to_string(),
         }
     }
 }

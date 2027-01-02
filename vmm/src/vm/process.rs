@@ -10,6 +10,9 @@ pub enum WaitReason {
     /// `recv_wait`: any new message wakes the process, which looks at it from its mark. A
     /// timeout sets `Scan::timed_out`, and `recv_wait` runs again.
     Scan,
+    /// `signal_wait`, or a writer waiting for a busy cell: a firing wakes it (`lang::sync`). A
+    /// message doesn't. The instruction runs again when it wakes.
+    Signal,
     ProcessExit {
         target_pid: usize,
     },
@@ -63,6 +66,10 @@ pub struct Process {
     /// This process's own instance of each `static` it has read, made from the frozen template the
     /// first time. Changes to it last for the rest of the process and are seen by no other.
     pub statics: std::collections::HashMap<String, Value>,
+    /// The signal this process is enlisted on while it waits in `signal_wait` or `cell_lock`.
+    pub sync_wait: Option<u64>,
+    /// This process's name in the table of signals: the VM and the pid.
+    pub sync_id: usize,
 }
 
 /// Where a selective receive (`receive:` with arms) is in the mailbox. The model, with its proofs,
@@ -99,6 +106,8 @@ impl Process {
             entrypoint_return: None,
             scan: Scan::default(),
             statics: Default::default(),
+            sync_wait: None,
+            sync_id: id,
         }
     }
 
@@ -163,6 +172,7 @@ impl Process {
     pub fn has_news(&self, reason: &WaitReason) -> bool {
         match reason {
             WaitReason::Scan => self.recv_has(),
+            WaitReason::Signal => crate::lang::sync::has_woken(self.sync_id),
             _ => !self.mailbox.is_empty(),
         }
     }

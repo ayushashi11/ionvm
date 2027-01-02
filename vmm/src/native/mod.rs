@@ -272,6 +272,7 @@ impl NativeProgram {
             run: entry.run,
             receiving: false,
             scan_waiting: None,
+            sync_pending: None,
         };
         let mut machine = call.machine(self, bytecode);
         if given.iter().all(|value| Any::plain(value).is_some()) {
@@ -324,6 +325,8 @@ pub(crate) enum Need {
     /// A step of a selective receive. The answer is what the interpreter's instruction gives, or
     /// nil; `Wait` can wait first.
     Mailbox { op: help::MailboxOp, args: Vec<Value> },
+    /// A shared-memory built-in, which parks the process if it has to wait and then runs again.
+    Sync { name: String, args: Vec<Value> },
 }
 
 /// One running call of a native function.
@@ -338,6 +341,8 @@ pub struct Activation {
     pub(crate) receiving: bool,
     /// Waiting in a selective receive, with its `after`: `Need::Mailbox` with `MailboxOp::Wait`.
     pub(crate) scan_waiting: Option<Option<i64>>,
+    /// A shared-memory built-in that had to wait: it runs again when the process wakes.
+    pub(crate) sync_pending: Option<(String, Vec<Value>)>,
 }
 
 // SAFETY: the raw pointers point to memory this value owns, and the code they lead to doesn't use
@@ -366,7 +371,7 @@ impl Activation {
     /// The request for the VM that native code made, if it made one. Takes its arguments.
     fn need(machine: &mut Machine, help: u32, extra: u32) -> Option<Need> {
         use help::Help;
-        let kind = [Help::Call, Help::Send, Help::Spawn, Help::Receive, Help::Mailbox]
+        let kind = [Help::Call, Help::Send, Help::Spawn, Help::Receive, Help::Mailbox, Help::Sync]
             .into_iter()
             .find(|kind| *kind as u32 == help)?;
         // Every value that goes to the VM is copied, apart from texts, numbers and shared arrays,
@@ -383,6 +388,7 @@ impl Activation {
             }
             Help::Spawn => Need::Spawn { function: (extra != u32::MAX).then_some(extra as usize), args },
             Help::Mailbox => Need::Mailbox { op: help::MailboxOp::ALL[extra as usize], args },
+            Help::Sync => Need::Sync { name: machine.runtime.names[extra as usize].clone(), args },
             _ => Need::Receive,
         })
     }
