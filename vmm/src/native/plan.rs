@@ -33,7 +33,7 @@ const BUILTINS: &[&str] = &[
 /// The shared-memory built-ins (`lang::sync`). Native code asks the VM for each: some of them wait,
 /// and the VM parks the process and runs the step again when it wakes.
 pub(super) const SYNC_BUILTINS: &[&str] = &[
-    "cell", "cell_get", "cell_set", "cell_swap_if", "cell_lock", "cell_read", "cell_unlock", "cell_release",
+    "cell", "cell_get", "cell_set", "cell_swap_if", "cell_lock", "cell_read", "cell_unlock", "cell_store", "cell_release",
     "cell_wait_free", "signal", "signal_fire", "signal_wait", "signal_enlist", "ticket_wait", "ticket_cancel", "claim_release", "claim_closed", "receive_enlist", "signal_leave", "claim_value", "claim_done", "shared_static_init",
     "shared_static",
 ];
