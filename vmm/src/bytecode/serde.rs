@@ -381,7 +381,7 @@ fn write_other<W: Write>(w: &mut W, val: &Value) -> Result<(), SerError> {
             }
         }
         // Shared memory belongs to a running program.
-        Value::SharedInts(_) | Value::SharedFloats(_) | Value::SharedBools(_) | Value::SharedStruct(..) => return Err(SerError::UnsupportedSerialization),
+        Value::SharedInts(_) | Value::SharedFloats(_) | Value::SharedBools(_) | Value::SharedStruct(..) | Value::Frozen(_) => return Err(SerError::UnsupportedSerialization),
     }
     Ok(())
 }

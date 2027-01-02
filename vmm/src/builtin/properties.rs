@@ -85,6 +85,11 @@ pub fn get_property(val: &Value, key: &str, _is_this: bool) -> Option<Value> {
             "get" => Some(native_bound_func("get", 1, val)),
             _ => None,
         },
+        Value::Frozen(items) => match key {
+            "length" => Some(Value::Int(items.len() as i64)),
+            "get" => Some(native_bound_func("get", 1, val)),
+            _ => None,
+        },
         Value::SharedBools(items) => match key {
             "length" => Some(Value::Int(items.len() as i64)),
             "get" => Some(native_bound_func("get", 1, val)),
@@ -133,7 +138,7 @@ pub fn set_property(val: &Value, key: &str, new_val: Value, _is_this: bool) -> R
         (obj.locked, obj.layout.clone(), matches!(method, Some(Value::Function(_))))
     };
     if locked {
-        return Err(format!("can't change '{}' of a type while the program runs", key));
+        return Err(format!("can't change '{}' of a type or frozen value", key));
     }
     if let Some(layout) = layout {
         if !replaces_method || layout.field(key).is_some() {

@@ -28,6 +28,7 @@ pub fn call_native_with_bytecode(
                 Value::Array(array) => array.read().ok()?.len(),
                 Value::IntArray(array) => array.read().ok()?.len(),
                 Value::FloatArray(array) => array.read().ok()?.len(),
+                Value::Frozen(items) => items.len(),
                 Value::SharedInts(items) | Value::SharedFloats(items) | Value::SharedBools(items) => items.len(),
                 _ => return Some(make_result(bytecode, Err(Value::String("not an array".to_string())))),
             };
@@ -39,6 +40,7 @@ pub fn call_native_with_bytecode(
                 Value::FloatArray(array) => {
                     array.read().ok()?.get(index).copied().map(Value::Float)
                 }
+                Value::Frozen(items) => items.get(index),
                 Value::SharedInts(items) if index < items.len() => Some(Value::Int(items.load(index) as i64)),
                 Value::SharedFloats(items) if index < items.len() => {
                     Some(Value::Float(f64::from_bits(items.load(index))))
@@ -101,6 +103,7 @@ pub fn call_native_with_bytecode(
                     Value::Array(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
                     Value::IntArray(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
                     Value::FloatArray(arr) => Some(Value::Int(arr.read().unwrap().len() as i64)),
+                    Value::Frozen(items) => Some(Value::Int(items.len() as i64)),
                     Value::SharedInts(items) | Value::SharedFloats(items) | Value::SharedBools(items) => {
                         Some(Value::Int(items.len() as i64))
                     }
@@ -121,6 +124,25 @@ pub fn call_native_with_bytecode(
                 None
             }
         }
+        "freeze" => match args {
+            // A `Result`, as `get` gives one: `Ok(frozen)`, or `Err(reason)` for what can't be frozen.
+            [value] => {
+                let frozen = crate::lang::frozen::freeze(value);
+                match (bytecode, frozen) {
+                    (Some(bytecode), frozen) => Some(make_result(bytecode, frozen.map_err(Value::String))),
+                    (None, frozen) => frozen.ok(),
+                }
+            }
+            _ => None,
+        },
+        "thaw" => match args {
+            [value] => crate::lang::frozen::thaw(value).ok(),
+            _ => None,
+        },
+        "is_frozen" => match args {
+            [value] => Some(Value::Bool(crate::lang::frozen::is_frozen(value))),
+            _ => None,
+        },
         "tcp_listen" => net::tcp_listen(args).ok(),
         "tcp_accept" => net::tcp_accept(args).ok(),
         "tcp_recv" => net::tcp_recv(args).ok(),

@@ -298,6 +298,18 @@ fn write_serialized_value<W: Write>(
             writer.write_all(b"]")
         }
 
+        Value::Frozen(items) => {
+            // A frozen array holds no cycle, so it needs no mark.
+            writer.write_all(b"[")?;
+            for (i, item) in items.to_values().iter().enumerate() {
+                if i > 0 {
+                    writer.write_all(b", ")?;
+                }
+                write_serialized_value(writer, item, depth + 1, active, debug)?;
+            }
+            writer.write_all(b"]")
+        }
+
         Value::SharedStruct(view) => {
             write!(writer, "{} {{", view.name())?;
             for (i, (name, value)) in view.fields().iter().enumerate() {

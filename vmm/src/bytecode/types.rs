@@ -162,6 +162,9 @@ impl Ty {
             | (Ty::SharedInts, Value::SharedInts(_))
             | (Ty::SharedFloats, Value::SharedFloats(_))
             | (Ty::SharedBools, Value::SharedBools(_)) => true,
+            (Ty::Array, Value::Frozen(items)) => matches!(**items, crate::lang::frozen::Frozen::Values(_)),
+            (Ty::IntArray, Value::Frozen(items)) => matches!(**items, crate::lang::frozen::Frozen::Ints(_)),
+            (Ty::FloatArray, Value::Frozen(items)) => matches!(**items, crate::lang::frozen::Frozen::Floats(_)),
             (Ty::SharedStruct(id), Value::SharedStruct(view)) => view.shape.layout.id == *id,
             (Ty::Named(id), Value::Object(object)) => {
                 object.read().unwrap().layout.as_ref().is_some_and(|layout| layout.id == *id)
@@ -222,6 +225,7 @@ pub fn describe(value: &Value) -> String {
         Value::SharedFloats(_) => "shared [float]".to_string(),
         Value::SharedBools(_) => "shared [bool]".to_string(),
         Value::SharedStruct(view) => format!("shared {}", view.name()),
+        Value::Frozen(_) => "frozen array".to_string(),
         Value::V4Int(_) | Value::V4Float(_) | Value::V4Bool(_) => "vector".to_string(),
         Value::Function(_) => "function".to_string(),
         Value::Handle(_) => "handle".to_string(),

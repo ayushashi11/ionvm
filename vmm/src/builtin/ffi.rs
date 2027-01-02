@@ -50,6 +50,7 @@ impl ToFfiValue for Value {
             Value::SharedBools(items) => {
                 FfiValue::Array((0..items.len()).map(|i| FfiValue::Boolean(items.load(i) != 0)).collect())
             }
+            Value::Frozen(items) => FfiValue::Array(items.to_values().iter().map(|v| v.to_ffi()).collect()),
             Value::SharedStruct(view) => {
                 FfiValue::Object(view.fields().into_iter().map(|(name, value)| (name, value.to_ffi())).collect())
             }
